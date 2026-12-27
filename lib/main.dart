@@ -2,20 +2,24 @@ import 'package:flutter/material.dart';
 
 void main() => runApp(const ScrimApp());
 
+// Change this to your own host password.
+const hostPassword = '1234';
+
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
 const bg = Color(0xFF0B0B0F);
 const panel = Color(0xFF16161C);
 const maxSlots = 12;
-const placePoints = [12, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0];
+
+/// True after the host password is entered.
+bool isHost = false;
 
 class Team {
-  Team(this.name, this.uids);
+  Team(this.name, this.igns);
   final String name;
-  final List<String> uids;
-  int? place;
+  final List<String> igns;
+  int? points;
   int kills = 0;
-  int get points => place == null ? 0 : placePoints[place! - 1] + kills;
 }
 
 class ScrimMatch {
@@ -34,8 +38,7 @@ class ScrimApp extends StatelessWidget {
         title: 'Nepal Scrim Arena',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
-          colorScheme: const ColorScheme.dark(
-              primary: orange, onPrimary: Colors.black, surface: bg),
+          colorScheme: const ColorScheme.dark(primary: orange, onPrimary: Colors.black, surface: bg),
           scaffoldBackgroundColor: bg,
           appBarTheme: const AppBarTheme(backgroundColor: bg),
           floatingActionButtonTheme: const FloatingActionButtonThemeData(
@@ -44,6 +47,51 @@ class ScrimApp extends StatelessWidget {
         home: const Home(),
       );
 }
+
+/// A dark card with an orange border and a soft glow.
+Widget glowCard({required Widget child, VoidCallback? onTap, Color edge = orange}) => Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [BoxShadow(color: Color(0x33FF5A1F), blurRadius: 18)],
+      ),
+      child: Material(
+        color: panel,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16), side: BorderSide(color: edge)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(padding: const EdgeInsets.all(16), child: child),
+        ),
+      ),
+    );
+
+Widget heading(String text, {double size = 20}) => Text(text.toUpperCase(),
+    style: TextStyle(
+        fontSize: size, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic, letterSpacing: 1));
+
+/// Lock button: asks for the password to turn host mode on, or turns it off.
+Widget hostButton(BuildContext context, VoidCallback refresh) => IconButton(
+      tooltip: isHost ? 'Leave host mode' : 'Host login',
+      icon: Icon(isHost ? Icons.lock_open : Icons.lock, color: isHost ? gold : Colors.white54),
+      onPressed: () async {
+        if (isHost) {
+          isHost = false;
+          refresh();
+          return;
+        }
+        final v = await askFields(context, 'Host login', ['Password'], secret: true);
+        if (v == null || !context.mounted) return;
+        if (v[0] == hostPassword) {
+          isHost = true;
+          refresh();
+        } else {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('Wrong password.')));
+        }
+      },
+    );
 
 class Home extends StatefulWidget {
   const Home({super.key});
@@ -59,49 +107,59 @@ class _HomeState extends State<Home> {
     if (v != null) setState(() => matches.add(ScrimMatch(v[0], v[1], v[2])));
   }
 
+  Widget banner() => Container(
+        margin: const EdgeInsets.only(bottom: 18),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFFF5A1F), Color(0xFF7A1500)]),
+        ),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              heading('Drop in. Take the win.', size: 22),
+              const SizedBox(height: 6),
+              const Text('Book your squad slot'),
+            ]),
+          ),
+          const Icon(Icons.local_fire_department, size: 64, color: gold),
+        ]),
+      );
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Row(children: [
-            Icon(Icons.local_fire_department, color: orange, size: 30),
-            SizedBox(width: 8),
-            Flexible(
-              child: Text('NEPAL SCRIM ARENA',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: FontWeight.w900, fontStyle: FontStyle.italic)),
-            ),
-          ]),
+          title: heading('Nepal Scrim Arena', size: 18),
+          actions: [hostButton(context, () => setState(() {}))],
         ),
-        floatingActionButton: FloatingActionButton.extended(
-            onPressed: addMatch, icon: const Icon(Icons.add), label: const Text('Match')),
+        floatingActionButton: isHost
+            ? FloatingActionButton.extended(
+                onPressed: addMatch, icon: const Icon(Icons.add), label: const Text('Match'))
+            : null,
         body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
+          banner(),
           for (final m in matches)
-            Card(
-              color: panel,
-              margin: const EdgeInsets.only(bottom: 14),
-              child: InkWell(
-                onTap: () async {
-                  await Navigator.push(context, MaterialPageRoute(builder: (_) => MatchPage(m)));
-                  setState(() {});
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(m.title.toUpperCase(),
-                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-                    const SizedBox(height: 4),
-                    Text('${m.time}  |  ${m.map}', style: const TextStyle(color: Colors.white60)),
-                    const SizedBox(height: 14),
-                    LinearProgressIndicator(
-                        value: m.teams.length / maxSlots,
-                        minHeight: 8,
-                        backgroundColor: Colors.white12),
-                    const SizedBox(height: 8),
-                    Text('${m.teams.length}/$maxSlots SLOTS FILLED',
-                        style: const TextStyle(color: orange, fontWeight: FontWeight.bold)),
-                  ]),
-                ),
-              ),
+            glowCard(
+              onTap: () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => MatchPage(m)));
+                setState(() {});
+              },
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                heading(m.title),
+                const SizedBox(height: 4),
+                Text('${m.time}  |  ${m.map}', style: const TextStyle(color: Colors.white60)),
+                const SizedBox(height: 14),
+                LinearProgressIndicator(
+                    value: m.teams.length / maxSlots,
+                    minHeight: 8,
+                    backgroundColor: Colors.white12),
+                const SizedBox(height: 8),
+                Text('${m.teams.length}/$maxSlots SLOTS FILLED',
+                    style: const TextStyle(color: orange, fontWeight: FontWeight.bold)),
+              ]),
             ),
         ]),
       );
@@ -122,14 +180,14 @@ class _MatchPageState extends State<MatchPage> {
 
   Future<void> book() async {
     final v = await askFields(context, 'Book a slot',
-        ['Team name', 'Player 1 UID', 'Player 2 UID', 'Player 3 UID', 'Player 4 UID']);
+        ['Team name', 'Player 1 IGN', 'Player 2 IGN', 'Player 3 IGN', 'Player 4 IGN']);
     if (v == null || !mounted) return;
     if (m.teams.any((t) => t.name.toLowerCase() == v[0].toLowerCase())) {
       say('That team name is taken.');
       return;
     }
     if (v.sublist(1).toSet().length != 4) {
-      say('Each player needs a different UID.');
+      say('Each player needs a different IGN.');
       return;
     }
     setState(() {
@@ -149,59 +207,96 @@ class _MatchPageState extends State<MatchPage> {
   }
 
   Future<void> setResult(Team team) async {
-    final v = await askFields(context, team.name, ['Place (1-12)', 'Kills'], numbers: true);
+    final v = await askFields(context, team.name, ['Kills', 'Points'], numbers: true);
     if (v == null || !mounted) return;
-    final place = int.tryParse(v[0]);
-    final kills = int.tryParse(v[1]);
-    if (place == null || place < 1 || place > maxSlots || kills == null || kills < 0) {
-      say('Enter a place from 1 to 12 and kills of 0 or more.');
-      return;
-    }
-    if (m.teams.any((t) => t != team && t.place == place)) {
-      say('Another team already has that place.');
+    final kills = int.tryParse(v[0]);
+    final points = int.tryParse(v[1]);
+    if (kills == null || kills < 0 || points == null || points < 0) {
+      say('Enter whole numbers, 0 or more.');
       return;
     }
     setState(() {
-      team.place = place;
       team.kills = kills;
+      team.points = points;
     });
+  }
+
+  Widget roomCard() {
+    final canSee = isHost || m.mine != null;
+    return glowCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        heading('Room', size: 16),
+        const SizedBox(height: 8),
+        if (!canSee)
+          const Text('Book a slot to see the room details.')
+        else if (m.roomId.isEmpty)
+          const Text('The host has not posted the room yet.')
+        else
+          SelectableText('Room ID: ${m.roomId}\nPassword: ${m.password}',
+              style: const TextStyle(fontSize: 18, color: gold)),
+        if (isHost) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+              onPressed: setRoom, icon: const Icon(Icons.key), label: const Text('Set room')),
+        ],
+      ]),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final table = [...m.teams]..sort((a, b) => b.points.compareTo(a.points));
-    final room = m.mine == null
-        ? 'Book a slot to see the room details.'
-        : m.roomId.isEmpty
-            ? 'Room details are not posted yet.'
-            : 'Room ID: ${m.roomId}\nPassword: ${m.password}';
+    final table = [...m.teams]..sort((a, b) {
+        final byPoints = (b.points ?? -1).compareTo(a.points ?? -1);
+        return byPoints != 0 ? byPoints : b.kills.compareTo(a.kills);
+      });
+    final full = m.teams.length >= maxSlots;
     return Scaffold(
-      appBar: AppBar(title: Text(m.title), actions: [
-        IconButton(onPressed: setRoom, icon: const Icon(Icons.key), tooltip: 'Set room (host)'),
-      ]),
+      appBar: AppBar(
+        title: heading(m.title, size: 18),
+        actions: [hostButton(context, () => setState(() {}))],
+      ),
       body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text('${m.time} - ${m.map}'),
-        const SizedBox(height: 12),
-        SelectableText(room),
-        const SizedBox(height: 12),
+        Text('${m.time}  |  ${m.map}', style: const TextStyle(color: Colors.white60)),
+        const SizedBox(height: 14),
+        roomCard(),
         FilledButton(
-          onPressed: m.mine != null || m.teams.length >= maxSlots ? null : book,
-          child: Text(m.mine != null
-              ? 'Slot booked'
-              : m.teams.length >= maxSlots
-                  ? 'Match full'
-                  : 'Book slot'),
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+          onPressed: m.mine != null || full ? null : book,
+          child: Text(m.mine != null ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT'),
         ),
-        const SizedBox(height: 16),
-        const Text('Points table (tap a team to enter its result)'),
-        for (final t in table)
-          ListTile(
-            leading: Icon(Icons.emoji_events,
-                color: t == table.first && t.place != null ? gold : Colors.white24),
-            title: Text(t.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text(t.place == null ? 'No result yet' : 'Place ${t.place}, ${t.kills} kills'),
-            trailing: Text('${t.points} pts'),
-            onTap: () => setResult(t),
+        const SizedBox(height: 24),
+        heading('Leaderboard'),
+        const SizedBox(height: 4),
+        Text(isHost ? 'Tap a team to set kills and points.' : 'Results are added by the host.',
+            style: const TextStyle(color: Colors.white60)),
+        const SizedBox(height: 12),
+        if (table.isEmpty) const Text('No teams yet.'),
+        for (var i = 0; i < table.length; i++)
+          glowCard(
+            edge: i == 0 && table[i].points != null ? gold : Colors.white12,
+            onTap: isHost ? () => setResult(table[i]) : null,
+            child: Row(children: [
+              CircleAvatar(
+                backgroundColor: i == 0 && table[i].points != null ? gold : Colors.white12,
+                foregroundColor: i == 0 && table[i].points != null ? Colors.black : Colors.white,
+                child: Text('${i + 1}'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(table[i].name,
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                  Text(table[i].igns.join(', '), style: const TextStyle(color: Colors.white60)),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Text('${table[i].points ?? '-'} PTS',
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.w900, color: orange)),
+                Text('${table[i].kills} kills', style: const TextStyle(color: Colors.white60)),
+              ]),
+            ]),
           ),
       ]),
     );
@@ -210,16 +305,18 @@ class _MatchPageState extends State<MatchPage> {
 
 /// Shows a dialog with one box per label. Returns null if cancelled.
 Future<List<String>?> askFields(BuildContext context, String title, List<String> labels,
-    {bool numbers = false}) {
+    {bool numbers = false, bool secret = false}) {
   final values = List.filled(labels.length, '');
   return showDialog<List<String>>(
     context: context,
     builder: (dialog) => AlertDialog(
+      backgroundColor: panel,
       title: Text(title),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           for (var i = 0; i < labels.length; i++)
             TextField(
+              obscureText: secret,
               decoration: InputDecoration(labelText: labels[i]),
               keyboardType: numbers ? TextInputType.number : TextInputType.text,
               onChanged: (s) => values[i] = s.trim(),
