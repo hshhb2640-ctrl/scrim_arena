@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 
 void main() => runApp(const ScrimApp());
 
+const orange = Color(0xFFFF5A1F);
+const gold = Color(0xFFFFC400);
+const bg = Color(0xFF0B0B0F);
+const panel = Color(0xFF16161C);
 const maxSlots = 12;
 const placePoints = [12, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0];
 
@@ -27,9 +31,16 @@ class ScrimApp extends StatelessWidget {
   const ScrimApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Scrim Arena',
+        title: 'Nepal Scrim Arena',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(colorSchemeSeed: Colors.deepOrange, brightness: Brightness.dark),
+        theme: ThemeData(
+          colorScheme: const ColorScheme.dark(
+              primary: orange, onPrimary: Colors.black, surface: bg),
+          scaffoldBackgroundColor: bg,
+          appBarTheme: const AppBarTheme(backgroundColor: bg),
+          floatingActionButtonTheme: const FloatingActionButtonThemeData(
+              backgroundColor: orange, foregroundColor: Colors.black),
+        ),
         home: const Home(),
       );
 }
@@ -50,20 +61,46 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Scrim Arena')),
+        appBar: AppBar(
+          title: const Row(children: [
+            Icon(Icons.local_fire_department, color: orange, size: 30),
+            SizedBox(width: 8),
+            Flexible(
+              child: Text('NEPAL SCRIM ARENA',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w900, fontStyle: FontStyle.italic)),
+            ),
+          ]),
+        ),
         floatingActionButton: FloatingActionButton.extended(
             onPressed: addMatch, icon: const Icon(Icons.add), label: const Text('Match')),
-        body: ListView(children: [
+        body: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
           for (final m in matches)
             Card(
-              child: ListTile(
-                title: Text(m.title),
-                subtitle: Text('${m.time} - ${m.map}'),
-                trailing: Text('${m.teams.length}/$maxSlots'),
+              color: panel,
+              margin: const EdgeInsets.only(bottom: 14),
+              child: InkWell(
                 onTap: () async {
                   await Navigator.push(context, MaterialPageRoute(builder: (_) => MatchPage(m)));
                   setState(() {});
                 },
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(m.title.toUpperCase(),
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                    const SizedBox(height: 4),
+                    Text('${m.time}  |  ${m.map}', style: const TextStyle(color: Colors.white60)),
+                    const SizedBox(height: 14),
+                    LinearProgressIndicator(
+                        value: m.teams.length / maxSlots,
+                        minHeight: 8,
+                        backgroundColor: Colors.white12),
+                    const SizedBox(height: 8),
+                    Text('${m.teams.length}/$maxSlots SLOTS FILLED',
+                        style: const TextStyle(color: orange, fontWeight: FontWeight.bold)),
+                  ]),
+                ),
               ),
             ),
         ]),
@@ -159,7 +196,9 @@ class _MatchPageState extends State<MatchPage> {
         const Text('Points table (tap a team to enter its result)'),
         for (final t in table)
           ListTile(
-            title: Text(t.name),
+            leading: Icon(Icons.emoji_events,
+                color: t == table.first && t.place != null ? gold : Colors.white24),
+            title: Text(t.name, style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text(t.place == null ? 'No result yet' : 'Place ${t.place}, ${t.kills} kills'),
             trailing: Text('${t.points} pts'),
             onTap: () => setResult(t),
