@@ -18,6 +18,10 @@ const blue = Color(0xFF3B82F6);
 const bg = Color(0xFF0B0B0F);
 const panel = Color(0xFF16161C);
 const maxSlots = 12;
+// Set by the build. Each new build gets a bigger number.
+const buildNumber = int.fromEnvironment('BUILD');
+const downloadUrl =
+    'https://github.com/hshhb2640-ctrl/scrim_arena/releases/latest/download/nepal-scrim-arena.apk';
 const minDeposit = 20;
 const minWithdraw = 50;
 const supportWhatsApp = '9763916534';
@@ -265,6 +269,8 @@ class _HomeState extends State<Home> {
   int tab = 0;
   int points = 0;
   int winnings = 0;
+  int minBuild = 0;
+  int latestBuild = 0;
   String search = '';
   Map<String, dynamic>? replyTo;
   final chatText = TextEditingController();
@@ -303,6 +309,13 @@ class _HomeState extends State<Home> {
         await myRef.set({'email': widget.user.email, 'points': 0});
       }
       if (!mounted) return;
+      subs.add(contentRef('update').snapshots().listen((s) {
+        if (!mounted) return;
+        setState(() {
+          minBuild = (s.data()?['min'] ?? 0) as int;
+          latestBuild = (s.data()?['latest'] ?? 0) as int;
+        });
+      }));
       subs.add(myRef.snapshots().listen((s) {
         final d = s.data();
         if (d == null || !mounted) return;
@@ -526,6 +539,35 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Future<void> publishUpdate({required bool force}) async {
+    final question = force
+        ? 'Force everyone to update to version $buildNumber?'
+        : 'Show players that version $buildNumber is available?';
+    if (!await confirm(context, question) || !mounted) return;
+    final data = {'latest': buildNumber, if (force) 'min': buildNumber};
+    final saved = await save(
+        context, () => contentRef('update').set(data, SetOptions(merge: true)));
+    if (saved && mounted) say(context, 'Done.');
+  }
+
+  /// Shown when this version is too old to use.
+  Widget updateScreen() => Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.system_update, size: 80, color: orange),
+              heading('Please update'),
+              const SizedBox(height: 12),
+              const Text('This version is too old. Download the new one, then tap Install.',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 24),
+              bigButton('UPDATE', () => openLink(downloadUrl, downloadUrl), color: green),
+            ]),
+          ),
+        ),
+      );
+
   Widget matchesTab() => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: matchStream,
         builder: (context, snap) {
@@ -534,6 +576,8 @@ class _HomeState extends State<Home> {
           final docs = snap.data!.docs;
           return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
             banner(),
+            if (buildNumber > 0 && buildNumber < latestBuild)
+              bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
             if (docs.isEmpty) const Text('No matches yet.'),
             for (final doc in docs) matchCard(doc),
           ]);
@@ -791,6 +835,13 @@ class _HomeState extends State<Home> {
           const Text('Only winnings can be withdrawn.',
               style: TextStyle(color: Colors.white60)),
         ],
+        if (isHost && buildNumber > 0) ...[
+          const SizedBox(height: 8),
+          bigButton('OFFER THIS VERSION AS UPDATE', () => publishUpdate(force: false),
+              color: blue),
+          bigButton('FORCE EVERYONE TO UPDATE', () => publishUpdate(force: true), color: red),
+        ],
+        const Text('App version $buildNumber', style: TextStyle(color: Colors.white60)),
         const SizedBox(height: 20),
         heading('Customer service', size: 16),
         ListTile(
@@ -818,7 +869,12 @@ class _HomeState extends State<Home> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    if (buildNumber > 0 && buildNumber < minBuild) return updateScreen();
+    return mainScreen();
+  }
+
+  Widget mainScreen() => Scaffold(
         appBar: AppBar(title: heading('Nepal Scrim Arena', size: 18)),
         body: switch (tab) {
           0 => matchesTab(),
