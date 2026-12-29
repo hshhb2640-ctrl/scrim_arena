@@ -12,6 +12,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
+const green = Color(0xFF22C55E);
+const red = Color(0xFFEF4444);
+const blue = Color(0xFF3B82F6);
 const bg = Color(0xFF0B0B0F);
 const panel = Color(0xFF16161C);
 const maxSlots = 12;
@@ -106,10 +109,13 @@ Widget heading(String text, {double size = 20}) => Text(text.toUpperCase(),
     style: TextStyle(
         fontSize: size, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic, letterSpacing: 1));
 
-Widget bigButton(String text, VoidCallback? onPressed) => Padding(
+Widget bigButton(String text, VoidCallback? onPressed, {Color color = orange}) => Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: FilledButton(
-        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+        style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(52),
+            backgroundColor: color,
+            foregroundColor: color == blue || color == red ? Colors.white : Colors.black),
         onPressed: onPressed,
         child: Text(text),
       ),
@@ -144,6 +150,13 @@ Future<String?> pickImage(BuildContext context, {int limit = 900000}) async {
   }
   return data;
 }
+
+Widget tag(String text, Color color) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+          border: Border.all(color: color), borderRadius: BorderRadius.circular(20)),
+      child: Text(text, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)),
+    );
 
 /// The match banner. Shows a simple default if the host added none.
 Widget matchBanner(String? image, {double height = 130}) => ClipRRect(
@@ -187,6 +200,22 @@ class _LoginPageState extends State<LoginPage> {
     if (mounted) setState(() => busy = false);
   }
 
+  Future<void> forgot() async {
+    final address = email.text.trim();
+    if (address.isEmpty) {
+      say(context, 'Type your email in the Email box first.');
+      return;
+    }
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: address);
+      if (mounted) {
+        say(context, 'If this email has an account, a reset link was sent. Check Spam too.');
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) say(context, e.message ?? 'Could not send the email.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         body: Center(
@@ -204,7 +233,15 @@ class _LoginPageState extends State<LoginPage> {
                   controller: password,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: 'Password (6 or more)')),
-              const SizedBox(height: 24),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  style: TextButton.styleFrom(foregroundColor: blue),
+                  onPressed: busy ? null : forgot,
+                  child: const Text('Forgot password?'),
+                ),
+              ),
+              const SizedBox(height: 8),
               bigButton('LOG IN', busy ? null : () => go(create: false)),
               TextButton(
                 onPressed: busy ? null : () => go(create: true),
@@ -229,6 +266,8 @@ class _HomeState extends State<Home> {
   int points = 0;
   int winnings = 0;
   String search = '';
+  Map<String, dynamic>? replyTo;
+  final chatText = TextEditingController();
   DateTime seenAt = DateTime(2000);
   final startedAt = DateTime.now();
   List<QueryDocumentSnapshot<Map<String, dynamic>>> news = [];
@@ -250,6 +289,7 @@ class _HomeState extends State<Home> {
     for (final s in subs) {
       s.cancel();
     }
+    chatText.dispose();
     super.dispose();
   }
 
@@ -340,18 +380,85 @@ class _HomeState extends State<Home> {
             }));
   }
 
-  Future<void> addPost() async {
-    final v = await askFields(
-        context, 'Find a team or player', ['Your game name', 'Message'], lines: 3);
-    if (v == null || !mounted) return;
+  Future<void> sendChat() async {
+    final text = chatText.text.trim();
+    if (text.isEmpty) return;
+    // Ask for the game name once, then remember it on the account.
+    var name = FirebaseAuth.instance.currentUser?.displayName ?? '';
+    if (name.isEmpty) {
+      final v = await askFields(context, 'Your game name', ['IGN']);
+      if (v == null || !mounted) return;
+      name = v[0];
+      try {
+        await FirebaseAuth.instance.currentUser?.updateDisplayName(name);
+      } on FirebaseAuthException catch (e) {
+        if (mounted) say(context, e.message ?? 'Could not save your name.');
+        return;
+      }
+    }
+    if (!mounted) return;
+    final reply = replyTo;
+    chatText.clear();
+    setState(() => replyTo = null);
     await save(
         context,
         () => postsRef.add({
               'uid': widget.user.uid,
-              'name': v[0],
-              'text': v[1],
+              'name': name,
+              'text': text,
+              if (reply != null) 'replyName': reply['name'],
+              if (reply != null) 'replyText': reply['text'],
               'createdAt': FieldValue.serverTimestamp(),
             }));
+  }
+
+  Widget bubble(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data();
+    final mine = d['uid'] == widget.user.uid;
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 300),
+        margin: const EdgeInsets.symmetric(vertical: 5),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+        decoration: BoxDecoration(
+            color: mine ? const Color(0xFF1D3A6E) : panel,
+            borderRadius: BorderRadius.circular(16)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${d['name']}',
+              style: TextStyle(fontWeight: FontWeight.bold, color: mine ? gold : green)),
+          if (d['replyText'] != null)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                  color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+              child: Text('${d['replyName']}: ${d['replyText']}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white60)),
+            ),
+          const SizedBox(height: 4),
+          Text('${d['text']}', style: const TextStyle(fontSize: 16)),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.reply, size: 18, color: Colors.white70),
+                onPressed: () => setState(() => replyTo = d)),
+            if (isHost || mine)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.delete_outline, size: 18, color: red),
+                onPressed: () async {
+                  if (await confirm(context, 'Delete this message?') && mounted) {
+                    await save(context, doc.reference.delete);
+                  }
+                },
+              ),
+          ]),
+        ]),
+      ),
+    );
   }
 
   Future<void> announce() async {
@@ -401,14 +508,20 @@ class _HomeState extends State<Home> {
         heading(d['title']),
         const SizedBox(height: 4),
         Text('${d['time']}  |  ${d['map']}', style: const TextStyle(color: Colors.white60)),
-        Text(fee == 0 ? 'FREE' : '$fee POINTS',
-            style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
+        Row(children: [
+          tag(filled >= maxSlots ? 'FULL' : 'OPEN', filled >= maxSlots ? red : green),
+          const SizedBox(width: 8),
+          tag(fee == 0 ? 'FREE' : '$fee POINTS', fee == 0 ? blue : gold),
+        ]),
         const SizedBox(height: 14),
         LinearProgressIndicator(
-            value: filled / maxSlots, minHeight: 8, backgroundColor: Colors.white12),
+            value: filled / maxSlots,
+            minHeight: 8,
+            color: filled >= maxSlots ? red : green,
+            backgroundColor: Colors.white12),
         const SizedBox(height: 8),
         Text('$filled/$maxSlots SLOTS FILLED',
-            style: const TextStyle(color: orange, fontWeight: FontWeight.bold)),
+            style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold)),
       ]),
     );
   }
@@ -427,61 +540,77 @@ class _HomeState extends State<Home> {
         },
       );
 
-  Widget teamsTab() => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: postStream,
-        builder: (context, snap) {
-          final docs = (snap.data?.docs ?? []).where((doc) {
-            final d = doc.data();
-            return '${d['name']} ${d['text']}'.toLowerCase().contains(search.toLowerCase());
-          }).toList();
-          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
-            heading('Player search'),
-            const SizedBox(height: 6),
-            const Text('You can search for a team, or for players for your team.',
-                style: TextStyle(color: Colors.white60)),
-            const SizedBox(height: 12),
-            TextFormField(
-              initialValue: search,
-              decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Search name or message',
-                  border: OutlineInputBorder()),
-              onChanged: (value) => setState(() => search = value),
-            ),
-            const SizedBox(height: 14),
-            if (docs.isEmpty) const Text('Nothing found. Tap Post to write a message.'),
-            for (final doc in docs)
-              glowCard(
-                child: Row(children: [
-                  const CircleAvatar(child: Icon(Icons.person)),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('${doc.data()['name']}',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: gold)),
-                      SelectableText('${doc.data()['text']}'),
-                    ]),
-                  ),
-                  if (isHost || doc.data()['uid'] == widget.user.uid)
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () async {
-                        if (await confirm(context, 'Delete this message?') && mounted) {
-                          await save(context, doc.reference.delete);
-                        }
-                      },
-                    ),
-                ]),
+  Widget teamsTab() => Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: TextFormField(
+            initialValue: search,
+            decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search, color: blue),
+                hintText: 'Search name or message',
+                helperText: 'You can search for a team, or players for your team.',
+                isDense: true,
+                border: OutlineInputBorder()),
+            onChanged: (value) => setState(() => search = value),
+          ),
+        ),
+        Expanded(
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: postStream,
+            builder: (context, snap) {
+              if (snap.hasError) return const Center(child: Text('Could not load messages.'));
+              final docs = (snap.data?.docs ?? []).where((doc) {
+                final d = doc.data();
+                return '${d['name']} ${d['text']}'.toLowerCase().contains(search.toLowerCase());
+              }).toList();
+              if (docs.isEmpty) return const Center(child: Text('No messages yet.'));
+              // Newest message at the bottom, like a chat.
+              return ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: docs.length,
+                  itemBuilder: (context, i) => bubble(docs[i]));
+            },
+          ),
+        ),
+        if (replyTo != null)
+          ListTile(
+            dense: true,
+            tileColor: panel,
+            leading: const Icon(Icons.reply, color: blue),
+            title: Text('Replying to ${replyTo!['name']}'),
+            subtitle: Text('${replyTo!['text']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: IconButton(
+                icon: const Icon(Icons.close), onPressed: () => setState(() => replyTo = null)),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+          child: Row(children: [
+            Expanded(
+              child: TextField(
+                controller: chatText,
+                minLines: 1,
+                maxLines: 4,
+                maxLength: 500,
+                decoration: InputDecoration(
+                    counterText: '',
+                    hintText: 'Message',
+                    filled: true,
+                    fillColor: panel,
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none)),
               ),
-          ]);
-        },
-      );
+            ),
+            IconButton(onPressed: sendChat, icon: const Icon(Icons.send, color: blue)),
+          ]),
+        ),
+      ]);
 
   Widget messageCard(QueryDocumentSnapshot<Map<String, dynamic>> doc, bool public) {
     final d = doc.data();
     final warning = d['warning'] == true;
     return glowCard(
-      edge: warning ? Colors.red : (public ? orange : gold),
+      edge: warning ? red : (public ? blue : green),
       onLongPress: isHost && public
           ? () async {
               if (await confirm(context, 'Delete this announcement?') && mounted) {
@@ -657,8 +786,8 @@ class _HomeState extends State<Home> {
               () => Navigator.push(
                   context, MaterialPageRoute(builder: (_) => const PlayersPage()))),
         ] else ...[
-          bigButton('I HAVE PAID (min Rs $minDeposit)', sendPayment),
-          bigButton('WITHDRAW WINNINGS (min Rs $minWithdraw)', withdraw),
+          bigButton('I HAVE PAID (min Rs $minDeposit)', sendPayment, color: green),
+          bigButton('WITHDRAW WINNINGS (min Rs $minWithdraw)', withdraw, color: blue),
           const Text('Only winnings can be withdrawn.',
               style: TextStyle(color: Colors.white60)),
         ],
@@ -698,27 +827,28 @@ class _HomeState extends State<Home> {
           3 => rulesTab(),
           _ => accountTab(),
         },
-        floatingActionButton: tab == 1 || (isHost && (tab == 0 || tab == 2))
+        floatingActionButton: isHost && (tab == 0 || tab == 2)
             ? FloatingActionButton.extended(
-                onPressed: tab == 0 ? addMatch : (tab == 1 ? addPost : announce),
+                onPressed: tab == 0 ? addMatch : announce,
                 icon: const Icon(Icons.add),
-                label: Text(tab == 0 ? 'Match' : (tab == 1 ? 'Post' : 'Announce')))
+                label: Text(tab == 0 ? 'Match' : 'Announce'))
             : null,
         bottomNavigationBar: NavigationBar(
           backgroundColor: panel,
+          indicatorColor: Colors.white12,
           selectedIndex: tab,
           onDestinationSelected: openTab,
           destinations: [
-            const NavigationDestination(icon: Icon(Icons.sports_esports), label: 'Matches'),
-            const NavigationDestination(icon: Icon(Icons.person_search), label: 'Players'),
+            const NavigationDestination(icon: Icon(Icons.sports_esports, color: orange), label: 'Matches'),
+            const NavigationDestination(icon: Icon(Icons.forum, color: blue), label: 'Players'),
             NavigationDestination(
                 icon: Badge(
                     isLabelVisible: unread > 0 && tab != 2,
                     label: Text('$unread'),
-                    child: const Icon(Icons.notifications)),
+                    child: const Icon(Icons.notifications, color: red)),
                 label: 'News'),
-            const NavigationDestination(icon: Icon(Icons.gavel), label: 'Rules'),
-            const NavigationDestination(icon: Icon(Icons.account_circle), label: 'Account'),
+            const NavigationDestination(icon: Icon(Icons.gavel, color: green), label: 'Rules'),
+            const NavigationDestination(icon: Icon(Icons.account_circle, color: gold), label: 'Account'),
           ],
         ),
       );
@@ -807,10 +937,12 @@ class RequestsPage extends StatelessWidget {
                     const SizedBox(height: 8),
                     Row(children: [
                       FilledButton(
+                          style: FilledButton.styleFrom(backgroundColor: green),
                           onPressed: () => approve(context, doc),
                           child: Text(doc.data()['type'] == 'withdraw' ? 'Paid' : 'Approve')),
                       const SizedBox(width: 12),
                       OutlinedButton(
+                          style: OutlinedButton.styleFrom(foregroundColor: red),
                           onPressed: () => reject(context, doc), child: const Text('Reject')),
                     ]),
                   ]),
@@ -877,18 +1009,23 @@ class PlayersPage extends StatelessWidget {
                         style: const TextStyle(color: gold)),
                     Wrap(children: [
                       TextButton(
+                          style: TextButton.styleFrom(foregroundColor: green),
                           onPressed: () => change(context, doc.id, 'points', false),
                           child: const Text('Add points')),
                       TextButton(
+                          style: TextButton.styleFrom(foregroundColor: red),
                           onPressed: () => change(context, doc.id, 'points', true),
                           child: const Text('Remove points')),
                       TextButton(
+                          style: TextButton.styleFrom(foregroundColor: green),
                           onPressed: () => change(context, doc.id, 'winnings', false),
                           child: const Text('Add winnings')),
                       TextButton(
+                          style: TextButton.styleFrom(foregroundColor: red),
                           onPressed: () => change(context, doc.id, 'winnings', true),
                           child: const Text('Remove winnings')),
                       TextButton(
+                          style: TextButton.styleFrom(foregroundColor: red),
                           onPressed: () => warn(context, doc.id), child: const Text('Warn')),
                     ]),
                   ]),
@@ -1006,6 +1143,7 @@ class _MatchPageState extends State<MatchPage> {
   }
 
   Widget roomCard(bool canSee, Map teams, String title) => glowCard(
+        edge: blue,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           heading('Room', size: 16),
           const SizedBox(height: 8),
@@ -1086,7 +1224,8 @@ class _MatchPageState extends State<MatchPage> {
                 ]),
               roomCard(canSee, teams, title),
               bigButton(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT',
-                  booked || full ? null : () => book(teams, fee)),
+                  booked || full ? null : () => book(teams, fee),
+                  color: green),
               const SizedBox(height: 12),
               heading('Leaderboard'),
               const SizedBox(height: 4),
