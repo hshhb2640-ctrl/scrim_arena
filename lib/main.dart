@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'challenges.dart';
+
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
 const green = Color(0xFF22C55E);
@@ -336,6 +338,9 @@ class _HomeState extends State<Home> {
           .limit(30)
           .snapshots()
           .listen((s) => received(s, (docs) => inbox = docs, 'For you')));
+      subs.add(watchChallenges(widget.user.uid, (text) {
+        if (mounted) say(context, text);
+      }));
       await FirebaseMessaging.instance.requestPermission();
     } on FirebaseException catch (e) {
       if (mounted) say(context, e.message ?? 'Could not load your account.');
@@ -578,6 +583,13 @@ class _HomeState extends State<Home> {
             banner(),
             if (buildNumber > 0 && buildNumber < latestBuild)
               bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
+            bigButton(
+                'CLASH SQUAD / LONE WOLF CHALLENGES',
+                () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => ChallengesPage(widget.user.uid, isHost))),
+                color: green),
             if (docs.isEmpty) const Text('No matches yet.'),
             for (final doc in docs) matchCard(doc),
           ]);
