@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
@@ -25,8 +30,15 @@ Future<void> main() async {
   runApp(const ScrimApp());
 }
 
-CollectionReference<Map<String, dynamic>> get matchesRef =>
-    FirebaseFirestore.instance.collection('matches');
+FirebaseFirestore get db => FirebaseFirestore.instance;
+CollectionReference<Map<String, dynamic>> get matchesRef => db.collection('matches');
+CollectionReference<Map<String, dynamic>> get usersRef => db.collection('users');
+CollectionReference<Map<String, dynamic>> get newsRef => db.collection('announcements');
+CollectionReference<Map<String, dynamic>> get requestsRef => db.collection('requests');
+DocumentReference<Map<String, dynamic>> contentRef(String id) => db.collection('content').doc(id);
+
+Map<String, dynamic> message(String text, {bool warning = false}) =>
+    {'text': text, 'warning': warning, 'createdAt': FieldValue.serverTimestamp()};
 
 class ScrimApp extends StatelessWidget {
   const ScrimApp({super.key});
@@ -60,7 +72,12 @@ class Loading extends StatelessWidget {
 }
 
 /// A dark card with an orange border and a soft glow.
-Widget glowCard({required Widget child, VoidCallback? onTap, Color edge = orange}) => Container(
+Widget glowCard(
+        {required Widget child,
+        VoidCallback? onTap,
+        VoidCallback? onLongPress,
+        Color edge = orange}) =>
+    Container(
       margin: const EdgeInsets.only(bottom: 14),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
@@ -73,6 +90,7 @@ Widget glowCard({required Widget child, VoidCallback? onTap, Color edge = orange
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Padding(padding: const EdgeInsets.all(16), child: child),
         ),
       ),
@@ -82,6 +100,15 @@ Widget heading(String text, {double size = 20}) => Text(text.toUpperCase(),
     style: TextStyle(
         fontSize: size, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic, letterSpacing: 1));
 
+Widget bigButton(String text, VoidCallback? onPressed) => Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: FilledButton(
+        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+        onPressed: onPressed,
+        child: Text(text),
+      ),
+    );
+
 void say(BuildContext context, String text) {
   if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -89,12 +116,27 @@ void say(BuildContext context, String text) {
 }
 
 /// Runs a database write and shows the error if it fails.
-Future<void> save(BuildContext context, Future<void> Function() write) async {
+Future<bool> save(BuildContext context, Future<void> Function() write) async {
   try {
     await write();
+    return true;
   } on FirebaseException catch (e) {
     if (context.mounted) say(context, e.message ?? 'Could not save.');
+    return false;
   }
+}
+
+/// Picks a small picture from the gallery and returns it as text.
+Future<String?> pickImage(BuildContext context) async {
+  final file = await ImagePicker()
+      .pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 1400, imageQuality: 50);
+  if (file == null) return null;
+  final data = base64Encode(await file.readAsBytes());
+  if (data.length > 900000) {
+    if (context.mounted) say(context, 'That picture is too big. Take a screenshot of it.');
+    return null;
+  }
+  return data;
 }
 
 class LoginPage extends StatefulWidget {
@@ -142,12 +184,7 @@ class _LoginPageState extends State<LoginPage> {
                   obscureText: true,
                   decoration: const InputDecoration(labelText: 'Password (6 or more)')),
               const SizedBox(height: 24),
-              FilledButton(
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                onPressed: busy ? null : () => go(create: false),
-                child: const Text('LOG IN'),
-              ),
-              const SizedBox(height: 8),
+              bigButton('LOG IN', busy ? null : () => go(create: false)),
               TextButton(
                 onPressed: busy ? null : () => go(create: true),
                 child: const Text('Create new account'),
@@ -167,58 +204,120 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   bool isHost = false;
-  final stream = matchesRef.orderBy('createdAt', descending: true).snapshots();
+  int tab = 0;
+  int points = 0;
+  DateTime seenAt = DateTime(2000);
+  final startedAt = DateTime.now();
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> news = [];
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> inbox = [];
+  final subs = <StreamSubscription<dynamic>>[];
+  final matchStream = matchesRef.orderBy('createdAt', descending: true).snapshots();
+
+  late final myRef = usersRef.doc(widget.user.uid);
 
   @override
   void initState() {
     super.initState();
-    checkHost();
+    setUp();
   }
 
-  Future<void> checkHost() async {
+  @override
+  void dispose() {
+    for (final s in subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  Future<void> setUp() async {
     try {
-      final doc =
-          await FirebaseFirestore.instance.collection('hosts').doc(widget.user.uid).get();
-      if (mounted) setState(() => isHost = doc.exists);
+      final host = await db.collection('hosts').doc(widget.user.uid).get();
+      if (!mounted) return;
+      setState(() => isHost = host.exists);
+      final mine = await myRef.get();
+      if (!mine.exists) {
+        await myRef.set({'email': widget.user.email, 'points': 0});
+      }
+      if (!mounted) return;
+      subs.add(myRef.snapshots().listen((s) {
+        final d = s.data();
+        if (d == null || !mounted) return;
+        setState(() {
+          points = (d['points'] ?? 0) as int;
+          seenAt = (d['seenAt'] as Timestamp?)?.toDate() ?? seenAt;
+        });
+      }));
+      subs.add(newsRef
+          .orderBy('createdAt', descending: true)
+          .limit(30)
+          .snapshots()
+          .listen((s) => received(s, (docs) => news = docs, 'Announcement')));
+      subs.add(myRef
+          .collection('inbox')
+          .orderBy('createdAt', descending: true)
+          .limit(30)
+          .snapshots()
+          .listen((s) => received(s, (docs) => inbox = docs, 'For you')));
+      await FirebaseMessaging.instance.requestPermission();
     } on FirebaseException catch (e) {
-      if (mounted) say(context, e.message ?? 'Could not check host.');
+      if (mounted) say(context, e.message ?? 'Could not load your account.');
     }
   }
 
+  /// Stores the list and shows a popup for anything that arrived just now.
+  void received(QuerySnapshot<Map<String, dynamic>> s,
+      void Function(List<QueryDocumentSnapshot<Map<String, dynamic>>>) store, String title) {
+    if (!mounted) return;
+    setState(() => store(s.docs));
+    for (final change in s.docChanges) {
+      final d = change.doc.data();
+      final time = (d?['createdAt'] as Timestamp?)?.toDate();
+      if (change.type == DocumentChangeType.added && time != null && time.isAfter(startedAt)) {
+        SystemSound.play(SystemSoundType.alert);
+        HapticFeedback.vibrate();
+        say(context, '$title: ${d!['text']}');
+      }
+    }
+  }
+
+  int get unread => [...news, ...inbox].where((doc) {
+        final time = (doc.data()['createdAt'] as Timestamp?)?.toDate();
+        return time != null && time.isAfter(seenAt);
+      }).length;
+
   Future<void> addMatch() async {
-    final v = await askFields(context, 'New match', ['Title', 'Time', 'Map']);
+    final v = await askFields(
+        context, 'New match', ['Title', 'Time', 'Map', 'Points to book (0 = free)']);
     if (v == null || !mounted) return;
+    final fee = int.tryParse(v[3]);
+    if (fee == null || fee < 0) {
+      say(context, 'Enter a whole number for the booking points.');
+      return;
+    }
     await save(
         context,
         () => matchesRef.add({
               'title': v[0],
               'time': v[1],
               'map': v[2],
+              'fee': fee,
               'teams': {},
               'results': {},
               'createdAt': FieldValue.serverTimestamp(),
             }));
   }
 
-  void account() => showDialog(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          backgroundColor: panel,
-          title: Text(isHost ? 'Host account' : 'Player account'),
-          content: SelectableText('${widget.user.email}\n\nMy ID:\n${widget.user.uid}'),
-          actions: [
-            TextButton(
-                onPressed: () => Clipboard.setData(ClipboardData(text: widget.user.uid)),
-                child: const Text('Copy ID')),
-            TextButton(
-                onPressed: () {
-                  Navigator.pop(dialog);
-                  FirebaseAuth.instance.signOut();
-                },
-                child: const Text('Log out')),
-          ],
-        ),
-      );
+  Future<void> announce() async {
+    final v = await askFields(context, 'New announcement', ['Message'], lines: 4);
+    if (v == null || !mounted) return;
+    await save(context, () => newsRef.add(message(v[0])));
+  }
+
+  Future<void> editRules(String old) async {
+    final v = await askFields(context, 'Rules', ['Write the rules'], lines: 10, initial: [old]);
+    if (v == null || !mounted) return;
+    await save(context, () => contentRef('rules').set({'text': v[0]}));
+  }
 
   Widget banner() => Container(
         margin: const EdgeInsets.only(bottom: 18),
@@ -235,7 +334,7 @@ class _HomeState extends State<Home> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               heading('Drop in. Take the win.', size: 22),
               const SizedBox(height: 6),
-              const Text('Book your squad slot'),
+              Text('Your points: $points'),
             ]),
           ),
           const Icon(Icons.local_fire_department, size: 64, color: gold),
@@ -245,6 +344,7 @@ class _HomeState extends State<Home> {
   Widget matchCard(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data();
     final filled = (d['teams'] as Map).length;
+    final fee = (d['fee'] ?? 0) as int;
     return glowCard(
       onTap: () => Navigator.push(context,
           MaterialPageRoute(builder: (_) => MatchPage(doc.id, widget.user.uid, isHost))),
@@ -252,6 +352,8 @@ class _HomeState extends State<Home> {
         heading(d['title']),
         const SizedBox(height: 4),
         Text('${d['time']}  |  ${d['map']}', style: const TextStyle(color: Colors.white60)),
+        Text(fee == 0 ? 'FREE' : '$fee POINTS',
+            style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
         const SizedBox(height: 14),
         LinearProgressIndicator(
             value: filled / maxSlots, minHeight: 8, backgroundColor: Colors.white12),
@@ -262,30 +364,310 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Widget matchesTab() => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: matchStream,
+        builder: (context, snap) {
+          if (snap.hasError) return Center(child: Text('Error: ${snap.error}'));
+          if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+          final docs = snap.data!.docs;
+          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
+            banner(),
+            if (docs.isEmpty) const Text('No matches yet.'),
+            for (final doc in docs) matchCard(doc),
+          ]);
+        },
+      );
+
+  Widget messageCard(QueryDocumentSnapshot<Map<String, dynamic>> doc, bool public) {
+    final d = doc.data();
+    final warning = d['warning'] == true;
+    return glowCard(
+      edge: warning ? Colors.red : (public ? orange : gold),
+      onLongPress: isHost && public
+          ? () async {
+              if (await confirm(context, 'Delete this announcement?') && mounted) {
+                await save(context, doc.reference.delete);
+              }
+            }
+          : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        heading(warning ? 'Warning' : (public ? 'Announcement' : 'For you'), size: 14),
+        const SizedBox(height: 6),
+        Text(d['text']),
+      ]),
+    );
+  }
+
+  Widget newsTab() {
+    final all = [
+      for (final doc in news) (doc, true),
+      for (final doc in inbox) (doc, false),
+    ];
+    int time((QueryDocumentSnapshot<Map<String, dynamic>>, bool) item) =>
+        (item.$1.data()['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
+    all.sort((a, b) => time(b).compareTo(time(a)));
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
+      if (all.isEmpty) const Text('No announcements yet.'),
+      if (isHost && news.isNotEmpty) const Text('Press and hold an announcement to delete it.'),
+      for (final item in all) messageCard(item.$1, item.$2),
+    ]);
+  }
+
+  Widget rulesTab() => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: contentRef('rules').snapshots(),
+        builder: (context, snap) {
+          final text = (snap.data?.data()?['text'] ?? '') as String;
+          return ListView(padding: const EdgeInsets.all(16), children: [
+            heading('Rules'),
+            const SizedBox(height: 12),
+            Text(text.isEmpty ? 'No rules yet.' : text),
+            const SizedBox(height: 24),
+            if (isHost) ...[
+              bigButton(text.isEmpty ? 'ADD RULES' : 'EDIT RULES', () => editRules(text)),
+              if (text.isNotEmpty)
+                TextButton(
+                  onPressed: () async {
+                    if (await confirm(context, 'Delete all rules?') && mounted) {
+                      await save(context, contentRef('rules').delete);
+                    }
+                  },
+                  child: const Text('Delete rules'),
+                ),
+            ],
+          ]);
+        },
+      );
+
+  Future<void> uploadQr() async {
+    final image = await pickImage(context);
+    if (image == null || !mounted) return;
+    if (await save(context, () => contentRef('qr').set({'image': image})) && mounted) {
+      say(context, 'QR saved.');
+    }
+  }
+
+  Future<void> sendPayment() async {
+    final v = await askFields(context, 'Amount you paid', ['Rupees'], numbers: true);
+    if (v == null || !mounted) return;
+    final amount = int.tryParse(v[0]);
+    if (amount == null || amount <= 0) {
+      say(context, 'Enter a whole number.');
+      return;
+    }
+    say(context, 'Now choose your payment screenshot.');
+    final image = await pickImage(context);
+    if (image == null || !mounted) return;
+    final sent = await save(
+        context,
+        () => requestsRef.add({
+              'uid': widget.user.uid,
+              'email': widget.user.email,
+              'amount': amount,
+              'image': image,
+              'status': 'pending',
+              'createdAt': FieldValue.serverTimestamp(),
+            }));
+    if (sent && mounted) say(context, 'Sent. The host will check it.');
+  }
+
+  Widget accountTab() => ListView(padding: const EdgeInsets.all(16), children: [
+        glowCard(
+          edge: gold,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            heading(isHost ? 'Host account' : 'Player account', size: 16),
+            const SizedBox(height: 8),
+            Text('${widget.user.email}'),
+            Text('Points: $points',
+                style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: gold)),
+          ]),
+        ),
+        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: contentRef('qr').snapshots(),
+          builder: (context, snap) {
+            final image = snap.data?.data()?['image'] as String?;
+            if (image == null) return const Text('The host has not added a QR yet.');
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Image.memory(base64Decode(image), height: 280, gaplessPlayback: true),
+            );
+          },
+        ),
+        if (isHost) ...[
+          bigButton('CHANGE PAYMENT QR', uploadQr),
+          bigButton(
+              'PAYMENT REQUESTS',
+              () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => const RequestsPage()))),
+          bigButton(
+              'PLAYERS',
+              () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => const PlayersPage()))),
+        ] else
+          bigButton('I HAVE PAID', sendPayment),
+        TextButton(
+            onPressed: () => Clipboard.setData(ClipboardData(text: widget.user.uid)),
+            child: const Text('Copy my ID')),
+        TextButton(
+            onPressed: () => FirebaseAuth.instance.signOut(), child: const Text('Log out')),
+      ]);
+
+  void openTab(int i) {
+    setState(() => tab = i);
+    if (i == 1) save(context, () => myRef.update({'seenAt': FieldValue.serverTimestamp()}));
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: heading('Nepal Scrim Arena', size: 18),
-          actions: [
-            IconButton(
-                onPressed: account,
-                icon: Icon(Icons.account_circle, color: isHost ? gold : Colors.white70)),
+        appBar: AppBar(title: heading('Nepal Scrim Arena', size: 18)),
+        body: switch (tab) {
+          0 => matchesTab(),
+          1 => newsTab(),
+          2 => rulesTab(),
+          _ => accountTab(),
+        },
+        floatingActionButton: !isHost || tab > 1
+            ? null
+            : FloatingActionButton.extended(
+                onPressed: tab == 0 ? addMatch : announce,
+                icon: const Icon(Icons.add),
+                label: Text(tab == 0 ? 'Match' : 'Announce')),
+        bottomNavigationBar: NavigationBar(
+          backgroundColor: panel,
+          selectedIndex: tab,
+          onDestinationSelected: openTab,
+          destinations: [
+            const NavigationDestination(icon: Icon(Icons.sports_esports), label: 'Matches'),
+            NavigationDestination(
+                icon: Badge(
+                    isLabelVisible: unread > 0 && tab != 1,
+                    label: Text('$unread'),
+                    child: const Icon(Icons.notifications)),
+                label: 'News'),
+            const NavigationDestination(icon: Icon(Icons.gavel), label: 'Rules'),
+            const NavigationDestination(icon: Icon(Icons.account_circle), label: 'My account'),
           ],
         ),
-        floatingActionButton: isHost
-            ? FloatingActionButton.extended(
-                onPressed: addMatch, icon: const Icon(Icons.add), label: const Text('Match'))
-            : null,
+      );
+}
+
+class RequestsPage extends StatelessWidget {
+  const RequestsPage({super.key});
+
+  Future<void> approve(
+      BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> doc) async {
+    final d = doc.data();
+    final v = await askFields(context, 'Points to add', ['Points'],
+        numbers: true, initial: ['${d['amount']}']);
+    if (v == null || !context.mounted) return;
+    final add = int.tryParse(v[0]);
+    if (add == null || add <= 0) {
+      say(context, 'Enter a whole number.');
+      return;
+    }
+    final userRef = usersRef.doc(d['uid']);
+    await save(
+        context,
+        () => db.runTransaction((tx) async {
+              final fresh = await tx.get(doc.reference);
+              if (fresh.data()?['status'] != 'pending') return;
+              tx.update(doc.reference, {'status': 'approved', 'image': ''});
+              tx.update(userRef, {'points': FieldValue.increment(add)});
+              tx.set(userRef.collection('inbox').doc(),
+                  message('$add points added to your account.'));
+            }));
+  }
+
+  Future<void> reject(
+      BuildContext context, QueryDocumentSnapshot<Map<String, dynamic>> doc) async {
+    if (!await confirm(context, 'Reject this payment?') || !context.mounted) return;
+    final batch = db.batch();
+    batch.update(doc.reference, {'status': 'rejected', 'image': ''});
+    batch.set(usersRef.doc(doc.data()['uid']).collection('inbox').doc(),
+        message('Your payment was not accepted. Contact the host.', warning: true));
+    await save(context, batch.commit);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: heading('Payment requests', size: 18)),
         body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: stream,
+          stream: requestsRef.where('status', isEqualTo: 'pending').snapshots(),
           builder: (context, snap) {
-            if (snap.hasError) return Center(child: Text('Error: ${snap.error}'));
             if (!snap.hasData) return const Center(child: CircularProgressIndicator());
             final docs = snap.data!.docs;
-            return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
-              banner(),
-              if (docs.isEmpty) const Text('No matches yet.'),
-              for (final doc in docs) matchCard(doc),
+            return ListView(padding: const EdgeInsets.all(16), children: [
+              if (docs.isEmpty) const Text('No new payments.'),
+              for (final doc in docs)
+                glowCard(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${doc.data()['email']}\nRs ${doc.data()['amount']}'),
+                    const SizedBox(height: 8),
+                    Image.memory(base64Decode(doc.data()['image']),
+                        height: 360, gaplessPlayback: true),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      FilledButton(
+                          onPressed: () => approve(context, doc), child: const Text('Approve')),
+                      const SizedBox(width: 12),
+                      OutlinedButton(
+                          onPressed: () => reject(context, doc), child: const Text('Reject')),
+                    ]),
+                  ]),
+                ),
+            ]);
+          },
+        ),
+      );
+}
+
+class PlayersPage extends StatelessWidget {
+  const PlayersPage({super.key});
+
+  Future<void> givePoints(BuildContext context, String uid) async {
+    final v = await askFields(context, 'Add points', ['Points'], numbers: true);
+    if (v == null || !context.mounted) return;
+    final add = int.tryParse(v[0]);
+    if (add == null || add <= 0) {
+      say(context, 'Enter a whole number.');
+      return;
+    }
+    final batch = db.batch();
+    batch.update(usersRef.doc(uid), {'points': FieldValue.increment(add)});
+    batch.set(usersRef.doc(uid).collection('inbox').doc(),
+        message('$add points added to your account.'));
+    if (await save(context, batch.commit) && context.mounted) say(context, 'Points added.');
+  }
+
+  Future<void> warn(BuildContext context, String uid) async {
+    final v = await askFields(context, 'Send warning', ['Reason'], lines: 3);
+    if (v == null || !context.mounted) return;
+    final sent = await save(context,
+        () => usersRef.doc(uid).collection('inbox').add(message(v[0], warning: true)));
+    if (sent && context.mounted) say(context, 'Warning sent.');
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: heading('Players', size: 18)),
+        body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: usersRef.orderBy('email').snapshots(),
+          builder: (context, snap) {
+            if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+            return ListView(padding: const EdgeInsets.all(16), children: [
+              for (final doc in snap.data!.docs)
+                glowCard(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${doc.data()['email']}'),
+                    Text('${doc.data()['points']} points', style: const TextStyle(color: gold)),
+                    Row(children: [
+                      TextButton(
+                          onPressed: () => givePoints(context, doc.id),
+                          child: const Text('Add points')),
+                      TextButton(
+                          onPressed: () => warn(context, doc.id), child: const Text('Warn')),
+                    ]),
+                  ]),
+                ),
             ]);
           },
         ),
@@ -305,8 +687,8 @@ class _MatchPageState extends State<MatchPage> {
   late final roomRef = ref.collection('private').doc('room');
   late final stream = ref.snapshots(includeMetadataChanges: true);
 
-  Future<void> book(Map teams) async {
-    final v = await askFields(context, 'Book a slot',
+  Future<void> book(Map teams, int fee) async {
+    final v = await askFields(context, fee == 0 ? 'Book a slot' : 'Book for $fee points',
         ['Team name', 'Player 1 IGN', 'Player 2 IGN', 'Player 3 IGN', 'Player 4 IGN']);
     if (v == null || !mounted) return;
     if (teams.values.any((t) => (t['name'] as String).toLowerCase() == v[0].toLowerCase())) {
@@ -317,17 +699,35 @@ class _MatchPageState extends State<MatchPage> {
       say(context, 'Each player needs a different IGN.');
       return;
     }
-    await save(
-        context,
-        () => ref.update({
-              'teams.${widget.uid}': {'name': v[0], 'igns': v.sublist(1)},
-            }));
+    final userRef = usersRef.doc(widget.uid);
+    await save(context, () async {
+      final balance = ((await userRef.get()).data()?['points'] ?? 0) as int;
+      if (balance < fee) {
+        if (mounted) say(context, 'Not enough points. Add points in My account.');
+        return;
+      }
+      final batch = db.batch();
+      batch.update(ref, {
+        'teams.${widget.uid}': {'name': v[0], 'igns': v.sublist(1)},
+      });
+      if (fee > 0) {
+        batch.update(
+            userRef, {'points': FieldValue.increment(-fee), 'lastMatch': widget.id});
+      }
+      await batch.commit();
+    });
   }
 
-  Future<void> setRoom() async {
+  Future<void> setRoom(Map teams, String title) async {
     final v = await askFields(context, 'Room details', ['Room ID', 'Password']);
     if (v == null || !mounted) return;
-    await save(context, () => roomRef.set({'roomId': v[0], 'password': v[1]}));
+    final batch = db.batch();
+    batch.set(roomRef, {'roomId': v[0], 'password': v[1]});
+    for (final uid in teams.keys) {
+      batch.set(usersRef.doc(uid as String).collection('inbox').doc(),
+          message('Room ID and password are ready for $title. Open the match.'));
+    }
+    await save(context, batch.commit);
   }
 
   Future<void> setResult(String teamId, String name) async {
@@ -346,15 +746,28 @@ class _MatchPageState extends State<MatchPage> {
             }));
   }
 
-  Future<void> deleteMatch() async {
-    final v = await askFields(context, 'Delete match? Type yes', ['yes']);
-    if (v == null || v[0].toLowerCase() != 'yes' || !mounted) return;
+  /// Deleting a match with no results gives the booking points back.
+  Future<void> deleteMatch(Map teams, int fee, bool played, String title) async {
+    final refund = !played && fee > 0;
+    final question =
+        refund ? 'Delete match and return points to teams?' : 'Delete this match?';
+    if (!await confirm(context, question) || !mounted) return;
+    final batch = db.batch();
+    if (refund) {
+      for (final uid in teams.keys) {
+        final userRef = usersRef.doc(uid as String);
+        batch.update(userRef, {'points': FieldValue.increment(fee)});
+        batch.set(userRef.collection('inbox').doc(),
+            message('$title was removed. $fee points returned.'));
+      }
+    }
+    batch.delete(roomRef);
+    batch.delete(ref);
     Navigator.pop(context);
-    await roomRef.delete();
-    await ref.delete();
+    await batch.commit();
   }
 
-  Widget roomCard(bool canSee) => glowCard(
+  Widget roomCard(bool canSee, Map teams, String title) => glowCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           heading('Room', size: 16),
           const SizedBox(height: 8),
@@ -375,7 +788,9 @@ class _MatchPageState extends State<MatchPage> {
           if (widget.isHost) ...[
             const SizedBox(height: 12),
             OutlinedButton.icon(
-                onPressed: setRoom, icon: const Icon(Icons.key), label: const Text('Set room')),
+                onPressed: () => setRoom(teams, title),
+                icon: const Icon(Icons.key),
+                label: const Text('Set room')),
           ],
         ]),
       );
@@ -389,6 +804,8 @@ class _MatchPageState extends State<MatchPage> {
           if (d == null) return const Loading();
           final teams = d['teams'] as Map;
           final results = d['results'] as Map;
+          final title = d['title'] as String;
+          final fee = (d['fee'] ?? 0) as int;
           final booked = teams.containsKey(widget.uid);
           final full = teams.length >= maxSlots;
           // Wait for the server to accept a booking before asking for the room.
@@ -401,22 +818,22 @@ class _MatchPageState extends State<MatchPage> {
             });
           return Scaffold(
             appBar: AppBar(
-              title: heading(d['title'], size: 18),
+              title: heading(title, size: 18),
               actions: [
                 if (widget.isHost)
-                  IconButton(onPressed: deleteMatch, icon: const Icon(Icons.delete_outline)),
+                  IconButton(
+                      onPressed: () => deleteMatch(teams, fee, results.isNotEmpty, title),
+                      icon: const Icon(Icons.delete_outline)),
               ],
             ),
             body: ListView(padding: const EdgeInsets.all(16), children: [
-              Text('${d['time']}  |  ${d['map']}', style: const TextStyle(color: Colors.white60)),
+              Text('${d['time']}  |  ${d['map']}  |  ${fee == 0 ? 'Free' : '$fee points'}',
+                  style: const TextStyle(color: Colors.white60)),
               const SizedBox(height: 14),
-              roomCard(canSee),
-              FilledButton(
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
-                onPressed: booked || full ? null : () => book(teams),
-                child: Text(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT'),
-              ),
-              const SizedBox(height: 24),
+              roomCard(canSee, teams, title),
+              bigButton(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT',
+                  booked || full ? null : () => book(teams, fee)),
+              const SizedBox(height: 12),
               heading('Leaderboard'),
               const SizedBox(height: 4),
               Text(
@@ -463,10 +880,24 @@ class _MatchPageState extends State<MatchPage> {
   }
 }
 
+Future<bool> confirm(BuildContext context, String question) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: panel,
+        title: Text(question),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('No')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Yes')),
+        ],
+      ),
+    ) ??
+    false;
+
 /// Shows a dialog with one box per label. Returns null if cancelled.
 Future<List<String>?> askFields(BuildContext context, String title, List<String> labels,
-    {bool numbers = false}) {
-  final values = List.filled(labels.length, '');
+    {bool numbers = false, int lines = 1, List<String>? initial}) {
+  final values = initial == null ? List.filled(labels.length, '') : [...initial];
   return showDialog<List<String>>(
     context: context,
     builder: (dialog) => AlertDialog(
@@ -475,9 +906,15 @@ Future<List<String>?> askFields(BuildContext context, String title, List<String>
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           for (var i = 0; i < labels.length; i++)
-            TextField(
+            TextFormField(
+              initialValue: values[i],
+              maxLines: lines,
               decoration: InputDecoration(labelText: labels[i]),
-              keyboardType: numbers ? TextInputType.number : TextInputType.text,
+              keyboardType: numbers
+                  ? TextInputType.number
+                  : lines > 1
+                      ? TextInputType.multiline
+                      : TextInputType.text,
               onChanged: (s) => values[i] = s.trim(),
             ),
         ]),
