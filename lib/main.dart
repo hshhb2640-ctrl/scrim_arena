@@ -11,6 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'challenges.dart';
+import 'extras.dart';
 
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
@@ -271,6 +272,9 @@ class _HomeState extends State<Home> {
   int tab = 0;
   int points = 0;
   int winnings = 0;
+  int bonus = 0;
+  Set<String> blocked = {};
+  bool greeted = false;
   int minBuild = 0;
   int latestBuild = 0;
   String search = '';
@@ -308,7 +312,11 @@ class _HomeState extends State<Home> {
       setState(() => isHost = host.exists);
       final mine = await myRef.get();
       if (!mine.exists) {
-        await myRef.set({'email': widget.user.email, 'points': 0});
+        await myRef.set({
+          'email': widget.user.email,
+          'points': 0,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       }
       if (!mounted) return;
       subs.add(contentRef('update').snapshots().listen((s) {
@@ -325,7 +333,16 @@ class _HomeState extends State<Home> {
           points = (d['points'] ?? 0) as int;
           winnings = (d['winnings'] ?? 0) as int;
           seenAt = (d['seenAt'] as Timestamp?)?.toDate() ?? seenAt;
+          bonus = (d['bonus'] ?? 0) as int;
+          blocked = {...((d['blocked'] ?? []) as List).cast<String>()};
+          nepali = d['lang'] == 'ne';
         });
+        // Show the tutorial the first time only.
+        if (!greeted && d['seenTutorial'] != true) {
+          myRef.update({'seenTutorial': true}).catchError((Object _) {});
+          openPage(const TutorialPage());
+        }
+        greeted = true;
       }));
       subs.add(newsRef
           .orderBy('createdAt', descending: true)
@@ -342,6 +359,15 @@ class _HomeState extends State<Home> {
         if (mounted) say(context, text);
       }));
       await FirebaseMessaging.instance.requestPermission();
+      // Topics let notifications arrive while the app is closed.
+      try {
+        final messaging = FirebaseMessaging.instance;
+        await messaging.subscribeToTopic('all');
+        await messaging.subscribeToTopic('user_${widget.user.uid}');
+        if (host.exists) await messaging.subscribeToTopic('hosts');
+      } catch (_) {
+        // No internet: it subscribes next time the app opens.
+      }
     } on FirebaseException catch (e) {
       if (mounted) say(context, e.message ?? 'Could not load your account.');
     }
@@ -370,14 +396,25 @@ class _HomeState extends State<Home> {
 
   Future<void> addMatch() async {
     final v = await askFields(context, 'New match',
-        ['Title', 'Time', 'Map', 'Points to book (0 = free)', 'Note or match rules (optional)'],
-        optional: {4});
+        ['Title', 'Map', 'Points to book (0 = free)', 'Note or match rules (optional)'],
+        optional: {3});
     if (v == null || !mounted) return;
-    final fee = int.tryParse(v[3]);
+    final fee = int.tryParse(v[2]);
     if (fee == null || fee < 0) {
       say(context, 'Enter a whole number for the booking points.');
       return;
     }
+    final now = DateTime.now();
+    final day = await showDatePicker(
+        context: context,
+        initialDate: now,
+        firstDate: now,
+        lastDate: now.add(const Duration(days: 60)));
+    if (day == null || !mounted) return;
+    final at = await showTimePicker(context: context, initialTime: TimeOfDay.now());
+    if (at == null || !mounted) return;
+    final start = DateTime(day.year, day.month, day.day, at.hour, at.minute);
+    final label = '${day.day}/${day.month} ${at.format(context)}';
     String image = '';
     if (await confirm(context, 'Add a banner picture?') && mounted) {
       image = await pickImage(context, limit: 400000) ?? '';
@@ -387,10 +424,11 @@ class _HomeState extends State<Home> {
         context,
         () => matchesRef.add({
               'title': v[0],
-              'time': v[1],
-              'map': v[2],
+              'time': label,
+              'startAt': Timestamp.fromDate(start),
+              'map': v[1],
               'fee': fee,
-              'note': v[4],
+              'note': v[3],
               'banner': image,
               'teams': {},
               'results': {},
@@ -430,6 +468,42 @@ class _HomeState extends State<Home> {
             }));
   }
 
+  void openPage(Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  Future<void> chatMenu(String postId, Map<String, dynamic> d) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(backgroundColor: panel, title: Text('${d['name']}'), children: [
+        for (final option in ['Profile', 'Report message', 'Block player'])
+          SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, option), child: Text(option)),
+      ]),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'Profile') {
+      openPage(ProfilePage(d['uid']));
+    } else if (choice == 'Report message') {
+      final sent = await save(
+          context,
+          () => db.collection('chatReports').doc('${postId}_${widget.user.uid}').set({
+                'from': widget.user.uid,
+                'uid': d['uid'],
+                'name': d['name'],
+                'text': d['text'],
+                'post': postId,
+              }));
+      if (sent && mounted) say(context, 'Reported to the host.');
+    } else if (await confirm(context, 'Block ${d['name']}? Their messages will be hidden.') &&
+        mounted) {
+      await save(
+          context,
+          () => myRef.update({
+                'blocked': FieldValue.arrayUnion([d['uid']])
+              }));
+    }
+  }
+
   Widget bubble(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data();
     final mine = d['uid'] == widget.user.uid;
@@ -463,6 +537,11 @@ class _HomeState extends State<Home> {
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.reply, size: 18, color: Colors.white70),
                 onPressed: () => setState(() => replyTo = d)),
+            if (!mine)
+              IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.more_horiz, size: 18, color: Colors.white70),
+                  onPressed: () => chatMenu(doc.id, d)),
             if (isHost || mine)
               IconButton(
                 visualDensity: VisualDensity.compact,
@@ -506,7 +585,7 @@ class _HomeState extends State<Home> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               heading('Drop in. Take the win.', size: 22),
               const SizedBox(height: 6),
-              Text('Your points: $points'),
+              Text('${tr('Points')}: $points   ${tr('Free points')}: $bonus'),
             ]),
           ),
           const Icon(Icons.local_fire_department, size: 64, color: gold),
@@ -584,12 +663,12 @@ class _HomeState extends State<Home> {
             if (buildNumber > 0 && buildNumber < latestBuild)
               bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
             bigButton(
-                'CLASH SQUAD / LONE WOLF CHALLENGES',
-                () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => ChallengesPage(widget.user.uid, isHost))),
+                'CLASH SQUAD / LONE WOLF ${tr('CHALLENGES')}',
+                () => openPage(ChallengesPage(widget.user.uid, isHost)),
                 color: green),
+            bigButton(tr('TOP PLAYERS'), () => openPage(const LeaderboardPage()), color: blue),
+            bigButton(tr('FREE POINTS AND REFERRAL'), () => openPage(RewardsPage(widget.user.uid))),
+            schedule(docs),
             if (docs.isEmpty) const Text('No matches yet.'),
             for (final doc in docs) matchCard(doc),
           ]);
@@ -617,6 +696,7 @@ class _HomeState extends State<Home> {
               if (snap.hasError) return const Center(child: Text('Could not load messages.'));
               final docs = (snap.data?.docs ?? []).where((doc) {
                 final d = doc.data();
+                if (blocked.contains(d['uid'])) return false;
                 return '${d['name']} ${d['text']}'.toLowerCase().contains(search.toLowerCase());
               }).toList();
               if (docs.isEmpty) return const Center(child: Text('No messages yet.'));
@@ -816,10 +896,25 @@ class _HomeState extends State<Home> {
         Text('${widget.user.email}', style: const TextStyle(color: Colors.white60)),
         const SizedBox(height: 14),
         Row(children: [
-          balance('Points', points, Icons.toll),
-          const SizedBox(width: 12),
-          balance('Winnings (Rs)', winnings, Icons.emoji_events),
+          balance(tr('Points'), points, Icons.toll),
+          const SizedBox(width: 8),
+          balance(tr('Free points'), bonus, Icons.card_giftcard),
+          const SizedBox(width: 8),
+          balance(tr('Winnings (Rs)'), winnings, Icons.emoji_events),
         ]),
+        bigButton(tr('MY PROFILE'), () => openPage(ProfilePage(widget.user.uid)), color: blue),
+        bigButton(tr('MY HISTORY'), () => openPage(HistoryPage(widget.user.uid)), color: blue),
+        bigButton(tr('FREE POINTS AND REFERRAL'), () => openPage(RewardsPage(widget.user.uid))),
+        bigButton(tr('HOW TO USE'), () => openPage(const TutorialPage()), color: green),
+        SwitchListTile(
+            title: const Text('नेपाली भाषा (Nepali)'),
+            value: nepali,
+            onChanged: (on) =>
+                save(context, () => myRef.update({'lang': on ? 'ne' : 'en'}))),
+        if (isHost) ...[
+          bigButton('HOST DASHBOARD', () => openPage(const DashboardPage())),
+          bigButton('CHAT REPORTS', () => openPage(const ChatReportsPage()), color: red),
+        ],
         StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: contentRef('qr').snapshots(),
           builder: (context, snap) {
@@ -855,7 +950,7 @@ class _HomeState extends State<Home> {
         ],
         const Text('App version $buildNumber', style: TextStyle(color: Colors.white60)),
         const SizedBox(height: 20),
-        heading('Customer service', size: 16),
+        heading(tr('Customer service'), size: 16),
         ListTile(
           leading: const Icon(Icons.chat, color: orange),
           title: const Text('WhatsApp'),
@@ -872,7 +967,14 @@ class _HomeState extends State<Home> {
             onPressed: () => Clipboard.setData(ClipboardData(text: widget.user.uid)),
             child: const Text('Copy my ID')),
         TextButton(
-            onPressed: () => FirebaseAuth.instance.signOut(), child: const Text('Log out')),
+            onPressed: () async {
+              try {
+                await FirebaseMessaging.instance.unsubscribeFromTopic('user_${widget.user.uid}');
+                await FirebaseMessaging.instance.unsubscribeFromTopic('hosts');
+              } catch (_) {}
+              await FirebaseAuth.instance.signOut();
+            },
+            child: Text(tr('Log out'))),
       ]);
 
   void openTab(int i) {
@@ -907,16 +1009,17 @@ class _HomeState extends State<Home> {
           selectedIndex: tab,
           onDestinationSelected: openTab,
           destinations: [
-            const NavigationDestination(icon: Icon(Icons.sports_esports, color: orange), label: 'Matches'),
-            const NavigationDestination(icon: Icon(Icons.forum, color: blue), label: 'Players'),
+            NavigationDestination(icon: const Icon(Icons.sports_esports, color: orange), label: tr('Matches')),
+            NavigationDestination(icon: const Icon(Icons.forum, color: blue), label: tr('Players')),
             NavigationDestination(
                 icon: Badge(
                     isLabelVisible: unread > 0 && tab != 2,
                     label: Text('$unread'),
                     child: const Icon(Icons.notifications, color: red)),
-                label: 'News'),
-            const NavigationDestination(icon: Icon(Icons.gavel, color: green), label: 'Rules'),
-            const NavigationDestination(icon: Icon(Icons.account_circle, color: gold), label: 'Account'),
+                label: tr('News')),
+            NavigationDestination(icon: const Icon(Icons.gavel, color: green), label: tr('Rules')),
+            NavigationDestination(
+                icon: const Icon(Icons.account_circle, color: gold), label: tr('Account')),
           ],
         ),
       );
@@ -1073,7 +1176,7 @@ class PlayersPage extends StatelessWidget {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text('${doc.data()['email']}'),
                     Text(
-                        '${doc.data()['points']} points  |  Rs ${doc.data()['winnings'] ?? 0} winnings',
+                        '${doc.data()['points']} points  |  ${doc.data()['bonus'] ?? 0} free  |  Rs ${doc.data()['winnings'] ?? 0} winnings',
                         style: const TextStyle(color: gold)),
                     Wrap(children: [
                       TextButton(
@@ -1131,18 +1234,25 @@ class _MatchPageState extends State<MatchPage> {
     }
     final userRef = usersRef.doc(widget.uid);
     await save(context, () async {
-      final balance = ((await userRef.get()).data()?['points'] ?? 0) as int;
+      final wallet = (await userRef.get()).data();
+      // Free points are used first, when they cover the whole fee.
+      final free = fee > 0 && ((wallet?['bonus'] ?? 0) as int) >= fee;
+      final balance = ((wallet?[free ? 'bonus' : 'points'] ?? 0) as int);
       if (balance < fee) {
         if (mounted) say(context, 'Not enough points. Add points in My account.');
         return;
       }
       final batch = db.batch();
       batch.update(ref, {
-        'teams.${widget.uid}': {'name': v[0], 'igns': v.sublist(1)},
+        'teams.${widget.uid}': {
+          'name': v[0],
+          'igns': v.sublist(1),
+          if (free) 'paid': 'bonus',
+        },
       });
       if (fee > 0) {
-        batch.update(
-            userRef, {'points': FieldValue.increment(-fee), 'lastMatch': widget.id});
+        batch.update(userRef,
+            {(free ? 'bonus' : 'points'): FieldValue.increment(-fee), 'lastMatch': widget.id});
       }
       await batch.commit();
     });
@@ -1153,6 +1263,7 @@ class _MatchPageState extends State<MatchPage> {
     if (v == null || !mounted) return;
     final batch = db.batch();
     batch.set(roomRef, {'roomId': v[0], 'password': v[1]});
+    batch.update(ref, {'roomAt': FieldValue.serverTimestamp()});
     for (final uid in teams.keys) {
       batch.set(usersRef.doc(uid as String).collection('inbox').doc(),
           message('Room ID and password are ready for $title. Open the match.'));
@@ -1186,7 +1297,8 @@ class _MatchPageState extends State<MatchPage> {
     if (refund) {
       for (final uid in teams.keys) {
         final userRef = usersRef.doc(uid as String);
-        batch.update(userRef, {'points': FieldValue.increment(fee)});
+        final pocket = (teams[uid] as Map)['paid'] == 'bonus' ? 'bonus' : 'points';
+        batch.update(userRef, {pocket: FieldValue.increment(fee)});
         batch.set(userRef.collection('inbox').doc(),
             message('$title was removed. $fee points returned.'));
       }
@@ -1265,6 +1377,10 @@ class _MatchPageState extends State<MatchPage> {
             appBar: AppBar(
               title: heading(title, size: 18),
               actions: [
+                IconButton(
+                    icon: const Icon(Icons.share, color: blue),
+                    onPressed: () => share(context,
+                        '$title - ${d['time']} - ${d['map']}. Book your slot on Nepal Scrim Arena: $websiteUrl')),
                 if (widget.isHost)
                   IconButton(
                       onPressed: () => deleteMatch(teams, fee, results.isNotEmpty, title),
@@ -1291,7 +1407,7 @@ class _MatchPageState extends State<MatchPage> {
                   TextButton(onPressed: changeBanner, child: const Text('Change banner')),
                 ]),
               roomCard(canSee, teams, title),
-              bigButton(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT',
+              bigButton(tr(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT'),
                   booked || full ? null : () => book(teams, fee),
                   color: green),
               const SizedBox(height: 12),
