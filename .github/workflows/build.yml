@@ -21,6 +21,22 @@ jobs:
         with:
           channel: stable
       - run: flutter create --platforms=android --org com.example --project-name scrim_arena .
+      - name: App name and icon
+        run: |
+          mkdir -p android/app/src/main/res/drawable
+          cat > android/app/src/main/res/drawable/ic_launcher.xml <<'ICON'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#0B0B0F" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#FF5A1F" android:pathData="M56,14C60,30 80,40 80,64C80,80 68,92 54,92C40,92 28,80 28,65C28,52 36,45 40,36C42,44 45,48 50,50C47,36 50,24 56,14Z"/>
+            <path android:fillColor="#FFC400" android:pathData="M55,52C58,62 68,66 68,76C68,84 62,89 54,89C46,89 40,84 40,76C40,69 45,65 48,60C49,65 51,67 54,68C52,62 52,57 55,52Z"/>
+          </vector>
+          ICON
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:icon="@mipmap/ic_launcher"|android:icon="@drawable/ic_launcher"|; s|android:label="scrim_arena"|android:label="Nepal Scrim Arena"|' $M
+          grep -q '@drawable/ic_launcher' $M
+          grep -q 'Nepal Scrim Arena' $M
       - run: flutter build apk --release --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
       - name: Sign with the permanent key
         env:
