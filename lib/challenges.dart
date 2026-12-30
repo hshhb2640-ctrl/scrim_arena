@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'extras.dart';
 import 'main.dart';
 
 const minEntry = 5;
@@ -465,7 +466,11 @@ class _ChallengePageState extends State<ChallengePage> {
     if (kind != null && mounted) proof(d, kind);
   }
 
-  Widget player(String role, String? name, String? ff) => glowCard(
+  Widget player(String role, String? name, String? ff, String? uid) => glowCard(
+        onTap: uid == null
+            ? null
+            : () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => ProfilePage(uid))),
         child: Row(children: [
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -578,7 +583,15 @@ class _ChallengePageState extends State<ChallengePage> {
           final canSeeRoom =
               (mine || widget.isHost) && running && !snap.data!.metadata.hasPendingWrites;
           return Scaffold(
-            appBar: AppBar(title: heading('${d['mode']} ${d['size']}v${d['size']}', size: 18)),
+            appBar: AppBar(
+              title: heading('${d['mode']} ${d['size']}v${d['size']}', size: 18),
+              actions: [
+                IconButton(
+                    icon: const Icon(Icons.share, color: blue),
+                    onPressed: () => share(context,
+                        '${d['makerName']} is waiting for a ${d['mode']} ${d['size']}v${d['size']} challenge on Nepal Scrim Arena. $websiteUrl')),
+              ],
+            ),
             body: ListView(padding: const EdgeInsets.all(16), children: [
               Wrap(spacing: 8, runSpacing: 6, children: [
                 tag(statusText(status), blue),
@@ -586,8 +599,9 @@ class _ChallengePageState extends State<ChallengePage> {
                 tag('WIN ${prizeFor(fee)}', orange),
               ]),
               const SizedBox(height: 12),
-              player('Room maker', d['makerName'], d['makerFf']),
-              player('Opponent', d['joinerName'], d['joinerFf']),
+              player('Room maker', d['makerName'], d['makerFf'], d['makerUid']),
+              player('Opponent', d['joinerName'], d['joinerFf'],
+                  players.length == 2 ? d['joinerUid'] : null),
               rules(d),
               if (status == 'open' && !mine)
                 bigButton('JOIN ($fee points)', busy ? null : () => run(() => join(d)),
@@ -627,6 +641,9 @@ class _ChallengePageState extends State<ChallengePage> {
               if (status == 'done')
                 Text('Winner: ${d['winnerUid'] == d['makerUid'] ? d['makerName'] : d['joinerName']}',
                     style: const TextStyle(fontSize: 18, color: green)),
+              if (status == 'done' && mine)
+                RateOpponent(widget.id, widget.uid,
+                    players.firstWhere((p) => p != widget.uid) as String),
               if (status == 'cancelled') const Text('Cancelled. Entry fees were returned.'),
               if ((mine || widget.isHost) && (running || status == 'done')) proofs(),
               if (widget.isHost && !over) hostButtons(d),
