@@ -18,8 +18,9 @@ const gold = Color(0xFFFFC400);
 const green = Color(0xFF22C55E);
 const red = Color(0xFFEF4444);
 const blue = Color(0xFF3B82F6);
-const bg = Color(0xFF0B0B0F);
-const panel = Color(0xFF16161C);
+const bg = Color(0xFF0A0B14);
+const panel = Color(0xFF151827);
+const violet = Color(0xFF8B5CF6);
 const maxSlots = 12;
 // Set by the build. Each new build gets a bigger number.
 const buildNumber = int.fromEnvironment('BUILD');
@@ -63,9 +64,11 @@ class ScrimApp extends StatelessWidget {
         title: 'Nepal Scrim Arena',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
-          colorScheme: const ColorScheme.dark(primary: orange, onPrimary: Colors.black, surface: bg),
+          colorScheme: const ColorScheme.dark(
+              primary: orange, onPrimary: Colors.black, secondary: violet, surface: bg),
           scaffoldBackgroundColor: bg,
-          appBarTheme: const AppBarTheme(backgroundColor: bg),
+          appBarTheme: const AppBarTheme(
+              backgroundColor: bg, surfaceTintColor: Colors.transparent, centerTitle: true),
           floatingActionButtonTheme: const FloatingActionButtonThemeData(
               backgroundColor: orange, foregroundColor: Colors.black),
         ),
@@ -87,44 +90,120 @@ class Loading extends StatelessWidget {
       const Scaffold(body: Center(child: CircularProgressIndicator()));
 }
 
-/// A dark card with an orange border and a soft glow.
+/// A dark card with a soft gradient and shadow.
 Widget glowCard(
         {required Widget child,
         VoidCallback? onTap,
         VoidCallback? onLongPress,
-        Color edge = const Color(0x22FFFFFF)}) =>
+        Color edge = const Color(0x1FFFFFFF)}) =>
     Container(
-      margin: const EdgeInsets.only(bottom: 14),
+      margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 12, offset: Offset(0, 4))],
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: edge),
+        gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1C2036), Color(0xFF11131F)]),
+        boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 16, offset: Offset(0, 8))],
       ),
       child: Material(
-        color: panel,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16), side: BorderSide(color: edge)),
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(20),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           onLongPress: onLongPress,
-          child: Padding(padding: const EdgeInsets.all(16), child: child),
+          child: Padding(padding: const EdgeInsets.all(14), child: child),
         ),
       ),
     );
 
-Widget heading(String text, {double size = 20}) => Text(text.toUpperCase(),
-    style: TextStyle(
-        fontSize: size, fontWeight: FontWeight.w900, fontStyle: FontStyle.italic, letterSpacing: 1));
+/// A title with a small coloured bar in front.
+Widget heading(String text, {double size = 20}) => Row(mainAxisSize: MainAxisSize.min, children: [
+      Container(
+        width: 4,
+        height: size,
+        margin: const EdgeInsets.only(right: 8),
+        decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [gold, orange])),
+      ),
+      Flexible(
+        child: Text(text.toUpperCase(),
+            style: TextStyle(
+                fontSize: size,
+                fontWeight: FontWeight.w900,
+                fontStyle: FontStyle.italic,
+                letterSpacing: 1)),
+      ),
+    ]);
 
-Widget bigButton(String text, VoidCallback? onPressed, {Color color = orange}) => Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+Widget bigButton(String text, VoidCallback? onPressed, {Color color = orange}) {
+  final light = color == blue || color == red;
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: onPressed == null ? Colors.white12 : null,
+        gradient: onPressed == null
+            ? null
+            : LinearGradient(colors: [color, Color.lerp(color, Colors.black, 0.25)!]),
+      ),
       child: FilledButton(
         style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(52),
-            backgroundColor: color,
-            foregroundColor: color == blue || color == red ? Colors.white : Colors.black),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: Colors.transparent,
+            disabledBackgroundColor: Colors.transparent,
+            shadowColor: Colors.transparent,
+            foregroundColor: light ? Colors.white : Colors.black,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
         onPressed: onPressed,
-        child: Text(text),
+        child: Text(text,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.5)),
+      ),
+    ),
+  );
+}
+
+/// One colourful square button on the home screen.
+Widget quickTile(IconData icon, String label, Color color, VoidCallback onTap) => Expanded(
+      child: Container(
+        height: 96,
+        margin: const EdgeInsets.all(5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [color, Color.lerp(color, Colors.black, 0.55)!]),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(20),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(icon, size: 32, color: Colors.white),
+                const SizedBox(height: 6),
+                Text(label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: const TextStyle(
+                        color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
+              ]),
+            ),
+          ),
+        ),
       ),
     );
 
@@ -165,11 +244,104 @@ Widget tag(String text, Color color) => Container(
       child: Text(text, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)),
     );
 
-/// The match banner. Shows a simple default if the host added none.
-Widget matchBanner(String? image, {double height = 130}) => ClipRRect(
+/// Draws a time like 1:45 as big digital clock numbers.
+class ClockPainter extends CustomPainter {
+  ClockPainter(this.text);
+  final String text;
+  // The bars that light up for each number, 0 to 9.
+  static const bars = [
+    'abcdef', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgedc', 'abc', 'abcdefg', 'abcdfg'
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final h = size.height;
+    final w = h * 0.54;
+    final t = h * 0.13;
+    final gap = h * 0.14;
+    double widthOf(String c) => c == ':' ? t : w;
+    final total = text.split('').fold<double>(0, (sum, c) => sum + widthOf(c) + gap) - gap;
+    final scale = total > size.width ? size.width / total : 1.0;
+    canvas.translate((size.width - total * scale) / 2, (h - h * scale) / 2);
+    canvas.scale(scale);
+    final paint = Paint()..color = Colors.white;
+
+    void across(double x, double y) => canvas.drawPath(
+        Path()
+          ..addPolygon([
+            Offset(x + t * 0.12, y),
+            Offset(x + t * 0.62, y - t / 2),
+            Offset(x + w - t * 0.62, y - t / 2),
+            Offset(x + w - t * 0.12, y),
+            Offset(x + w - t * 0.62, y + t / 2),
+            Offset(x + t * 0.62, y + t / 2),
+          ], true),
+        paint);
+    void down(double x, double top, double bottom) => canvas.drawPath(
+        Path()
+          ..addPolygon([
+            Offset(x, top + t * 0.12),
+            Offset(x + t / 2, top + t * 0.62),
+            Offset(x + t / 2, bottom - t * 0.62),
+            Offset(x, bottom - t * 0.12),
+            Offset(x - t / 2, bottom - t * 0.62),
+            Offset(x - t / 2, top + t * 0.62),
+          ], true),
+        paint);
+
+    var x = 0.0;
+    for (final c in text.split('')) {
+      if (c == ':') {
+        canvas.drawCircle(Offset(x + t / 2, h * 0.32), t / 2, paint);
+        canvas.drawCircle(Offset(x + t / 2, h * 0.68), t / 2, paint);
+      } else {
+        final on = bars[int.parse(c)];
+        if (on.contains('a')) across(x, t / 2);
+        if (on.contains('g')) across(x, h / 2);
+        if (on.contains('d')) across(x, h - t / 2);
+        if (on.contains('f')) down(x + t / 2, t / 2, h / 2);
+        if (on.contains('b')) down(x + w - t / 2, t / 2, h / 2);
+        if (on.contains('e')) down(x + t / 2, h / 2, h - t / 2);
+        if (on.contains('c')) down(x + w - t / 2, h / 2, h - t / 2);
+      }
+      x += widthOf(c) + gap;
+    }
+  }
+
+  @override
+  bool shouldRepaint(ClockPainter old) => old.text != text;
+}
+
+/// Black banner with the match time and SCRIM, made from the time the host set.
+Widget timeBanner(DateTime start, double height) {
+  final hour = start.hour % 12 == 0 ? 12 : start.hour % 12;
+  final time = '$hour:${start.minute.toString().padLeft(2, '0')}';
+  return Container(
+    height: height,
+    width: double.infinity,
+    color: Colors.black,
+    padding: EdgeInsets.symmetric(horizontal: 16, vertical: height * 0.08),
+    child: Column(children: [
+      Expanded(child: CustomPaint(size: Size.infinite, painter: ClockPainter(time))),
+      SizedBox(height: height * 0.04),
+      Text('SCRIM',
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+              color: Colors.white,
+              fontSize: height * 0.2,
+              height: 1.1,
+              fontWeight: FontWeight.w900)),
+    ]),
+  );
+}
+
+/// The match banner. If the host added none, it shows the match time.
+Widget matchBanner(String? image, {double height = 130, DateTime? start}) => ClipRRect(
       borderRadius: BorderRadius.circular(12),
       child: image == null || image.isEmpty
-          ? Container(
+          ? start != null
+              ? timeBanner(start, height)
+              : Container(
               height: height,
               width: double.infinity,
               decoration: const BoxDecoration(
@@ -416,7 +588,7 @@ class _HomeState extends State<Home> {
     final start = DateTime(day.year, day.month, day.day, at.hour, at.minute);
     final label = '${day.day}/${day.month} ${at.format(context)}';
     String image = '';
-    if (await confirm(context, 'Add a banner picture?') && mounted) {
+    if (await confirm(context, 'Upload your own banner? Choose No for an automatic time banner.') && mounted) {
       image = await pickImage(context, limit: 400000) ?? '';
     }
     if (!mounted) return;
@@ -570,55 +742,141 @@ class _HomeState extends State<Home> {
     await save(context, () => contentRef('rules').set({'text': v[0]}));
   }
 
+  Widget chip(IconData icon, String label, int value) => Expanded(
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          decoration: BoxDecoration(
+              color: const Color(0x55000000), borderRadius: BorderRadius.circular(14)),
+          child: Column(children: [
+            Icon(icon, color: gold, size: 18),
+            Text('$value',
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900)),
+            Text(label,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 11)),
+          ]),
+        ),
+      );
+
   Widget banner() => Container(
-        margin: const EdgeInsets.only(bottom: 18),
-        padding: const EdgeInsets.all(20),
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(24),
           gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFFFF5A1F), Color(0xFF7A1500)]),
+              colors: [Color(0xFFFF5A1F), Color(0xFFB0135A), Color(0xFF3B1670)]),
+          boxShadow: const [
+            BoxShadow(color: Color(0x55FF5A1F), blurRadius: 20, offset: Offset(0, 8))
+          ],
         ),
-        child: Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              heading('Drop in. Take the win.', size: 22),
-              const SizedBox(height: 6),
-              Text('${tr('Points')}: $points   ${tr('Free points')}: $bonus'),
-            ]),
-          ),
-          const Icon(Icons.local_fire_department, size: 64, color: gold),
+        child: Column(children: [
+          Row(children: [
+            CircleAvatar(
+              radius: 24,
+              backgroundColor: Colors.white,
+              child: Text('${widget.user.email ?? 'P'}'.substring(0, 1).toUpperCase(),
+                  style: const TextStyle(
+                      color: Color(0xFFB0135A), fontSize: 22, fontWeight: FontWeight.w900)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${widget.user.email ?? 'Player'}'.split('@').first,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900)),
+                const Text('Drop in. Take the win.',
+                    style: TextStyle(color: Colors.white70)),
+              ]),
+            ),
+            const Icon(Icons.local_fire_department, size: 40, color: gold),
+          ]),
+          const SizedBox(height: 14),
+          Row(children: [
+            chip(Icons.toll, tr('Points'), points),
+            chip(Icons.card_giftcard, tr('Free points'), bonus),
+            chip(Icons.emoji_events, tr('Winnings (Rs)'), winnings),
+          ]),
         ]),
       );
+
+  Widget detail(IconData icon, String text) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 16, color: Colors.white54),
+        const SizedBox(width: 4),
+        Text(text, style: const TextStyle(color: Colors.white70)),
+      ]);
 
   Widget matchCard(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data();
     final filled = (d['teams'] as Map).length;
     final fee = (d['fee'] ?? 0) as int;
+    final full = filled >= maxSlots;
+    final booked = (d['teams'] as Map).containsKey(widget.user.uid);
     return glowCard(
       onTap: () => Navigator.push(context,
           MaterialPageRoute(builder: (_) => MatchPage(doc.id, widget.user.uid, isHost))),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        matchBanner(d['banner'] as String?),
+        Stack(children: [
+          matchBanner(d['banner'] as String?,
+              height: 150, start: (d['startAt'] as Timestamp?)?.toDate()),
+          Positioned(
+            top: 8,
+            right: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                  color: fee == 0 ? blue : gold, borderRadius: BorderRadius.circular(20)),
+              child: Text(fee == 0 ? 'FREE' : '$fee POINTS',
+                  style: TextStyle(
+                      color: fee == 0 ? Colors.white : Colors.black,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900)),
+            ),
+          ),
+        ]),
         const SizedBox(height: 12),
         heading(d['title']),
-        const SizedBox(height: 4),
-        Text('${d['time']}  |  ${d['map']}', style: const TextStyle(color: Colors.white60)),
-        Row(children: [
-          tag(filled >= maxSlots ? 'FULL' : 'OPEN', filled >= maxSlots ? red : green),
-          const SizedBox(width: 8),
-          tag(fee == 0 ? 'FREE' : '$fee POINTS', fee == 0 ? blue : gold),
-        ]),
-        const SizedBox(height: 14),
-        LinearProgressIndicator(
-            value: filled / maxSlots,
-            minHeight: 8,
-            color: filled >= maxSlots ? red : green,
-            backgroundColor: Colors.white12),
         const SizedBox(height: 8),
-        Text('$filled/$maxSlots SLOTS FILLED',
-            style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold)),
+        Wrap(spacing: 16, runSpacing: 4, children: [
+          detail(Icons.schedule, '${d['time']}'),
+          detail(Icons.map, '${d['map']}'),
+        ]),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: LinearProgressIndicator(
+              value: filled / maxSlots,
+              minHeight: 8,
+              color: full ? red : green,
+              backgroundColor: Colors.white12),
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: Text('$filled/$maxSlots SLOTS FILLED',
+                style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold)),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                gradient: LinearGradient(
+                    colors: booked
+                        ? const [blue, violet]
+                        : full
+                            ? const [red, Color(0xFF7F1D1D)]
+                            : const [green, Color(0xFF15803D)])),
+            child: Text(booked ? 'BOOKED' : full ? 'FULL' : 'JOIN NOW',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900)),
+          ),
+        ]),
       ]),
     );
   }
@@ -662,12 +920,19 @@ class _HomeState extends State<Home> {
             banner(),
             if (buildNumber > 0 && buildNumber < latestBuild)
               bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
-            bigButton(
-                'CLASH SQUAD / LONE WOLF ${tr('CHALLENGES')}',
-                () => openPage(ChallengesPage(widget.user.uid, isHost)),
-                color: green),
-            bigButton(tr('TOP PLAYERS'), () => openPage(const LeaderboardPage()), color: blue),
-            bigButton(tr('FREE POINTS AND REFERRAL'), () => openPage(RewardsPage(widget.user.uid))),
+            Row(children: [
+              quickTile(Icons.sports_mma, 'CS / LONE WOLF\n${tr('CHALLENGES')}', const Color(0xFF16A34A),
+                  () => openPage(ChallengesPage(widget.user.uid, isHost))),
+              quickTile(Icons.leaderboard, tr('TOP PLAYERS'), const Color(0xFF2563EB),
+                  () => openPage(const LeaderboardPage())),
+            ]),
+            Row(children: [
+              quickTile(Icons.card_giftcard, tr('FREE POINTS AND REFERRAL'),
+                  const Color(0xFFEA580C), () => openPage(RewardsPage(widget.user.uid))),
+              quickTile(Icons.history, tr('MY HISTORY'), violet,
+                  () => openPage(HistoryPage(widget.user.uid))),
+            ]),
+            const SizedBox(height: 12),
             schedule(docs),
             if (docs.isEmpty) const Text('No matches yet.'),
             for (final doc in docs) matchCard(doc),
@@ -1388,7 +1653,8 @@ class _MatchPageState extends State<MatchPage> {
               ],
             ),
             body: ListView(padding: const EdgeInsets.all(16), children: [
-              matchBanner(d['banner'] as String?, height: 180),
+              matchBanner(d['banner'] as String?,
+                  height: 180, start: (d['startAt'] as Timestamp?)?.toDate()),
               const SizedBox(height: 12),
               Text('${d['time']}  |  ${d['map']}  |  ${fee == 0 ? 'Free' : '$fee points'}',
                   style: const TextStyle(color: Colors.white60)),
