@@ -328,7 +328,7 @@ class RewardsPage extends StatelessWidget {
     final code = v[0].toUpperCase();
     await save(context, () async {
       final owner = RegExp(r'^[A-Z0-9]{6}$').hasMatch(code)
-          ? (await db.collection('codes').doc(code).get()).data()?['uid'] as String?
+          ? ((await db.collection('codes').doc(code).get()).data()?['uid'] as String?)
           : null;
       if (owner == null || owner == uid) {
         if (context.mounted) say(context, 'That code is not valid.');
