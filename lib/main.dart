@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'challenges.dart';
 import 'extras.dart';
+import 'rooms.dart';
 
 const orange = Color(0xFFFF5A1F);
 const gold = Color(0xFFFFC400);
@@ -313,7 +314,7 @@ class ClockPainter extends CustomPainter {
 }
 
 /// Black banner with the match time and SCRIM, made from the time the host set.
-Widget timeBanner(DateTime start, double height) {
+Widget timeBanner(DateTime start, double height, String label) {
   final hour = start.hour % 12 == 0 ? 12 : start.hour % 12;
   final time = '$hour:${start.minute.toString().padLeft(2, '0')}';
   return Container(
@@ -324,7 +325,7 @@ Widget timeBanner(DateTime start, double height) {
     child: Column(children: [
       Expanded(child: CustomPaint(size: Size.infinite, painter: ClockPainter(time))),
       SizedBox(height: height * 0.04),
-      Text('SCRIM',
+      Text(label,
           textScaler: TextScaler.noScaling,
           style: TextStyle(
               color: Colors.white,
@@ -336,11 +337,13 @@ Widget timeBanner(DateTime start, double height) {
 }
 
 /// The match banner. If the host added none, it shows the match time.
-Widget matchBanner(String? image, {double height = 130, DateTime? start}) => ClipRRect(
+Widget matchBanner(String? image,
+        {double height = 130, DateTime? start, String label = 'SCRIM'}) =>
+    ClipRRect(
       borderRadius: BorderRadius.circular(12),
       child: image == null || image.isEmpty
           ? start != null
-              ? timeBanner(start, height)
+              ? timeBanner(start, height, label)
               : Container(
               height: height,
               width: double.infinity,
@@ -447,6 +450,7 @@ class _HomeState extends State<Home> {
   int bonus = 0;
   Set<String> blocked = {};
   bool greeted = false;
+  bool showPast = false;
   int minBuild = 0;
   int latestBuild = 0;
   String search = '';
@@ -457,7 +461,7 @@ class _HomeState extends State<Home> {
   List<QueryDocumentSnapshot<Map<String, dynamic>>> news = [];
   List<QueryDocumentSnapshot<Map<String, dynamic>>> inbox = [];
   final subs = <StreamSubscription<dynamic>>[];
-  final matchStream = matchesRef.orderBy('createdAt', descending: true).snapshots();
+  final matchStream = matchesRef.orderBy('createdAt', descending: true).limit(150).snapshots();
 
   late final myRef = usersRef.doc(widget.user.uid);
   final postStream = postsRef.orderBy('createdAt', descending: true).limit(100).snapshots();
@@ -482,6 +486,11 @@ class _HomeState extends State<Home> {
       final host = await db.collection('hosts').doc(widget.user.uid).get();
       if (!mounted) return;
       setState(() => isHost = host.exists);
+      if (host.exists) {
+        makeDailyRooms().catchError((Object _) {
+          if (mounted) say(context, 'Could not make the daily rooms.');
+        });
+      }
       final mine = await myRef.get();
       if (!mine.exists) {
         await myRef.set({
@@ -565,48 +574,6 @@ class _HomeState extends State<Home> {
         final time = (doc.data()['createdAt'] as Timestamp?)?.toDate();
         return time != null && time.isAfter(seenAt);
       }).length;
-
-  Future<void> addMatch() async {
-    final v = await askFields(context, 'New match',
-        ['Title', 'Map', 'Points to book (0 = free)', 'Note or match rules (optional)'],
-        optional: {3});
-    if (v == null || !mounted) return;
-    final fee = int.tryParse(v[2]);
-    if (fee == null || fee < 0) {
-      say(context, 'Enter a whole number for the booking points.');
-      return;
-    }
-    final now = DateTime.now();
-    final day = await showDatePicker(
-        context: context,
-        initialDate: now,
-        firstDate: now,
-        lastDate: now.add(const Duration(days: 60)));
-    if (day == null || !mounted) return;
-    final at = await showTimePicker(context: context, initialTime: TimeOfDay.now());
-    if (at == null || !mounted) return;
-    final start = DateTime(day.year, day.month, day.day, at.hour, at.minute);
-    final label = '${day.day}/${day.month} ${at.format(context)}';
-    String image = '';
-    if (await confirm(context, 'Upload your own banner? Choose No for an automatic time banner.') && mounted) {
-      image = await pickImage(context, limit: 400000) ?? '';
-    }
-    if (!mounted) return;
-    await save(
-        context,
-        () => matchesRef.add({
-              'title': v[0],
-              'time': label,
-              'startAt': Timestamp.fromDate(start),
-              'map': v[1],
-              'fee': fee,
-              'note': v[3],
-              'banner': image,
-              'teams': {},
-              'results': {},
-              'createdAt': FieldValue.serverTimestamp(),
-            }));
-  }
 
   Future<void> sendChat() async {
     final text = chatText.text.trim();
@@ -817,7 +784,8 @@ class _HomeState extends State<Home> {
     final d = doc.data();
     final filled = (d['teams'] as Map).length;
     final fee = (d['fee'] ?? 0) as int;
-    final full = filled >= maxSlots;
+    final slots = slotsOf(d);
+    final full = filled >= slots;
     final booked = (d['teams'] as Map).containsKey(widget.user.uid);
     return glowCard(
       onTap: () => Navigator.push(context,
@@ -825,7 +793,8 @@ class _HomeState extends State<Home> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Stack(children: [
           matchBanner(d['banner'] as String?,
-              height: 150, start: (d['startAt'] as Timestamp?)?.toDate()),
+              height: 150, start: (d['startAt'] as Timestamp?)?.toDate(),
+              label: typeNames[typeOf(d)]!.toUpperCase()),
           Positioned(
             top: 8,
             right: 8,
@@ -847,12 +816,18 @@ class _HomeState extends State<Home> {
         Wrap(spacing: 16, runSpacing: 4, children: [
           detail(Icons.schedule, '${d['time']}'),
           detail(Icons.map, '${d['map']}'),
+          if (typeOf(d) != 'scrim')
+            detail(Icons.groups, teamNames[teamSizeOf(d)]!),
         ]),
+        if (prizeText(d).isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(prizeText(d), style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
+        ],
         const SizedBox(height: 12),
         ClipRRect(
           borderRadius: BorderRadius.circular(8),
           child: LinearProgressIndicator(
-              value: filled / maxSlots,
+              value: filled / slots,
               minHeight: 8,
               color: full ? red : green,
               backgroundColor: Colors.white12),
@@ -860,7 +835,7 @@ class _HomeState extends State<Home> {
         const SizedBox(height: 10),
         Row(children: [
           Expanded(
-            child: Text('$filled/$maxSlots SLOTS FILLED',
+            child: Text('$filled/$slots SLOTS FILLED',
                 style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold)),
           ),
           Container(
@@ -916,6 +891,19 @@ class _HomeState extends State<Home> {
           if (snap.hasError) return Center(child: Text('Error: ${snap.error}'));
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final docs = snap.data!.docs;
+          final cutoff = DateTime.now().subtract(const Duration(hours: 3));
+          DateTime? start(QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
+              (doc.data()['startAt'] as Timestamp?)?.toDate();
+          final shown = docs.where((doc) {
+            final time = start(doc);
+            final past = time != null && time.isBefore(cutoff);
+            return past == showPast;
+          }).toList()
+            ..sort((a, b) {
+              final x = start(a) ?? DateTime(2100);
+              final y = start(b) ?? DateTime(2100);
+              return showPast ? y.compareTo(x) : x.compareTo(y);
+            });
           return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
             banner(),
             if (buildNumber > 0 && buildNumber < latestBuild)
@@ -934,8 +922,17 @@ class _HomeState extends State<Home> {
             ]),
             const SizedBox(height: 12),
             schedule(docs),
-            if (docs.isEmpty) const Text('No matches yet.'),
-            for (final doc in docs) matchCard(doc),
+            if (isHost)
+              Wrap(children: [
+                TextButton(
+                    onPressed: () => openPage(const DailyPlansPage()),
+                    child: const Text('Daily rooms')),
+                TextButton(
+                    onPressed: () => setState(() => showPast = !showPast),
+                    child: Text(showPast ? 'Show upcoming matches' : 'Show old matches')),
+              ]),
+            if (shown.isEmpty) const Text('No matches yet.'),
+            for (final doc in shown) matchCard(doc),
           ]);
         },
       );
@@ -1233,6 +1230,7 @@ class _HomeState extends State<Home> {
             child: const Text('Copy my ID')),
         TextButton(
             onPressed: () async {
+              if (!await confirm(context, 'Do you want to log out?')) return;
               try {
                 await FirebaseMessaging.instance.unsubscribeFromTopic('user_${widget.user.uid}');
                 await FirebaseMessaging.instance.unsubscribeFromTopic('hosts');
@@ -1264,9 +1262,9 @@ class _HomeState extends State<Home> {
         },
         floatingActionButton: isHost && (tab == 0 || tab == 2)
             ? FloatingActionButton.extended(
-                onPressed: tab == 0 ? addMatch : announce,
+                onPressed: tab == 0 ? () => openPage(const RoomForm()) : announce,
                 icon: const Icon(Icons.add),
-                label: Text(tab == 0 ? 'Match' : 'Announce'))
+                label: Text(tab == 0 ? 'Rooms' : 'Announce'))
             : null,
         bottomNavigationBar: NavigationBar(
           backgroundColor: panel,
@@ -1485,15 +1483,21 @@ class _MatchPageState extends State<MatchPage> {
   late final roomRef = ref.collection('private').doc('room');
   late final stream = ref.snapshots(includeMetadataChanges: true);
 
-  Future<void> book(Map teams, int fee) async {
-    final v = await askFields(context, fee == 0 ? 'Book a slot' : 'Book for $fee points',
-        ['Team name', 'Player 1 IGN', 'Player 2 IGN', 'Player 3 IGN', 'Player 4 IGN']);
-    if (v == null || !mounted) return;
+  Future<void> book(Map teams, int fee, int size, bool scrim) async {
+    final entered = await askFields(
+        context,
+        fee == 0 ? 'Book a slot' : 'Book for $fee points',
+        size == 1
+            ? ['Your IGN']
+            : ['Team name', for (var i = 1; i <= size; i++) 'Player $i IGN']);
+    if (entered == null || !mounted) return;
+    // A solo player's team name is their own game name.
+    final v = size == 1 ? [entered[0], entered[0]] : entered;
     if (teams.values.any((t) => (t['name'] as String).toLowerCase() == v[0].toLowerCase())) {
       say(context, 'That team name is taken.');
       return;
     }
-    if (v.sublist(1).toSet().length != 4) {
+    if (v.sublist(1).toSet().length != size) {
       say(context, 'Each player needs a different IGN.');
       return;
     }
@@ -1501,7 +1505,8 @@ class _MatchPageState extends State<MatchPage> {
     await save(context, () async {
       final wallet = (await userRef.get()).data();
       // Free points are used first, when they cover the whole fee.
-      final free = fee > 0 && ((wallet?['bonus'] ?? 0) as int) >= fee;
+      // Rooms with cash prizes cannot be booked with free points.
+      final free = scrim && fee > 0 && ((wallet?['bonus'] ?? 0) as int) >= fee;
       final balance = ((wallet?[free ? 'bonus' : 'points'] ?? 0) as int);
       if (balance < fee) {
         if (mounted) say(context, 'Not enough points. Add points in My account.');
@@ -1629,7 +1634,7 @@ class _MatchPageState extends State<MatchPage> {
           final fee = (d['fee'] ?? 0) as int;
           final booked = teams.containsKey(widget.uid);
           final note = (d['note'] ?? '') as String;
-          final full = teams.length >= maxSlots;
+          final full = teams.length >= slotsOf(d);
           // Wait for the server to accept a booking before asking for the room.
           final canSee = widget.isHost || (booked && !snap.data!.metadata.hasPendingWrites);
           int score(String id, String key) => (results[id]?[key] ?? -1) as int;
@@ -1648,16 +1653,29 @@ class _MatchPageState extends State<MatchPage> {
                         '$title - ${d['time']} - ${d['map']}. Book your slot on Nepal Scrim Arena: $websiteUrl')),
                 if (widget.isHost)
                   IconButton(
-                      onPressed: () => deleteMatch(teams, fee, results.isNotEmpty, title),
+                      icon: const Icon(Icons.edit, color: gold),
+                      onPressed: () => Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => RoomForm(match: snap.data)))),
+                if (widget.isHost)
+                  IconButton(
+                      onPressed: () => deleteMatch(
+                          teams, fee, results.isNotEmpty || d['paid'] == true, title),
                       icon: const Icon(Icons.delete_outline)),
               ],
             ),
             body: ListView(padding: const EdgeInsets.all(16), children: [
               matchBanner(d['banner'] as String?,
-                  height: 180, start: (d['startAt'] as Timestamp?)?.toDate()),
+                  height: 180,
+                  start: (d['startAt'] as Timestamp?)?.toDate(),
+                  label: typeNames[typeOf(d)]!.toUpperCase()),
               const SizedBox(height: 12),
               Text('${d['time']}  |  ${d['map']}  |  ${fee == 0 ? 'Free' : '$fee points'}',
                   style: const TextStyle(color: Colors.white60)),
+              if (prizeText(d).isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('${teamNames[teamSizeOf(d)]}  |  ${prizeText(d)}',
+                    style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
+              ],
               const SizedBox(height: 14),
               if (note.isNotEmpty)
                 glowCard(
@@ -1674,30 +1692,43 @@ class _MatchPageState extends State<MatchPage> {
                 ]),
               roomCard(canSee, teams, title),
               bigButton(tr(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT'),
-                  booked || full ? null : () => book(teams, fee),
+                  booked || full
+                      ? null
+                      : () => book(teams, fee, teamSizeOf(d), typeOf(d) == 'scrim'),
                   color: green),
               const SizedBox(height: 12),
               heading('Leaderboard'),
               const SizedBox(height: 4),
               Text(
                   widget.isHost
-                      ? 'Tap a team to set kills and points.'
+                      ? typeOf(d) == 'scrim'
+                          ? 'Tap a team to set kills and points.'
+                          : 'Tap a team to enter its result. Then pay the prizes.'
                       : 'Results are added by the host.',
                   style: const TextStyle(color: Colors.white60)),
               const SizedBox(height: 12),
               if (ids.isEmpty) const Text('No teams yet.'),
               for (var i = 0; i < ids.length; i++)
-                teamCard(i, ids[i], teams[ids[i]] as Map, results[ids[i]] as Map?),
+                teamCard(i, ids[i], teams[ids[i]] as Map, results[ids[i]] as Map?, d),
+              if (widget.isHost && typeOf(d) != 'scrim' && results.isNotEmpty)
+                bigButton(d['paid'] == true ? 'PRIZES PAID' : 'PAY PRIZES',
+                    d['paid'] == true ? null : () => payPrizes(context, ref, d),
+                    color: green),
             ]),
           );
         },
       );
 
-  Widget teamCard(int i, String id, Map team, Map? result) {
+  Widget teamCard(int i, String id, Map team, Map? result, Map<String, dynamic> d) {
+    final scrim = typeOf(d) == 'scrim';
     final winner = i == 0 && result != null;
     return glowCard(
       edge: winner ? gold : Colors.white12,
-      onTap: widget.isHost ? () => setResult(id, team['name']) : null,
+      onTap: widget.isHost
+          ? () => scrim
+              ? setResult(id, team['name'])
+              : setPrizeResult(context, ref, d, id, team['name'])
+          : null,
       child: Row(children: [
         CircleAvatar(
           backgroundColor: winner ? gold : Colors.white12,
@@ -1714,9 +1745,12 @@ class _MatchPageState extends State<MatchPage> {
         ),
         const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Text('${result?['points'] ?? '-'} PTS',
+          Text(
+              scrim ? '${result?['points'] ?? '-'} PTS' : 'Rs ${result?['points'] ?? '-'}',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: orange)),
-          Text('${result?['kills'] ?? 0} kills', style: const TextStyle(color: Colors.white60)),
+          Text(
+              '${result?['position'] != null ? '#${result!['position']}  |  ' : ''}${result?['kills'] ?? 0} kills',
+              style: const TextStyle(color: Colors.white60)),
         ]),
       ]),
     );
