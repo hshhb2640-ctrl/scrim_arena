@@ -1231,10 +1231,12 @@ class _HomeState extends State<Home> {
         TextButton(
             onPressed: () async {
               if (!await confirm(context, 'Do you want to log out?')) return;
-              try {
-                await FirebaseMessaging.instance.unsubscribeFromTopic('user_${widget.user.uid}');
-                await FirebaseMessaging.instance.unsubscribeFromTopic('hosts');
-              } catch (_) {}
+              // Do not wait for these. On slow internet they delay the logout.
+              final messaging = FirebaseMessaging.instance;
+              messaging
+                  .unsubscribeFromTopic('user_${widget.user.uid}')
+                  .catchError((Object _) {});
+              messaging.unsubscribeFromTopic('hosts').catchError((Object _) {});
               await FirebaseAuth.instance.signOut();
             },
             child: Text(tr('Log out'))),
