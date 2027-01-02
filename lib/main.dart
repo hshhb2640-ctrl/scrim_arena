@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'challenges.dart';
 import 'extras.dart';
+import 'more.dart';
 import 'rooms.dart';
 
 const orange = Color(0xFFFF5A1F);
@@ -93,11 +94,13 @@ class Loading extends StatelessWidget {
 
 /// A dark card with a soft gradient and shadow.
 Widget glowCard(
-        {required Widget child,
+        {Key? key,
+        required Widget child,
         VoidCallback? onTap,
         VoidCallback? onLongPress,
         Color edge = const Color(0x1FFFFFFF)}) =>
     Container(
+      key: key,
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
@@ -883,9 +886,16 @@ class _HomeState extends State<Home> {
           if (typeOf(d) != 'scrim')
             detail(Icons.groups, teamNames[teamSizeOf(d)]!),
         ]),
-        if (prizeText(d).isNotEmpty) ...[
+        if (d['startAt'] != null) ...[
+          const SizedBox(height: 10),
+          Countdown(startOf(d)!, size: 22),
+        ],
+        if (poolTitle(d).isNotEmpty) ...[
           const SizedBox(height: 6),
-          Text(prizeText(d), style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
+          Text(poolTitle(d),
+              style: const TextStyle(color: gold, fontSize: 22, fontWeight: FontWeight.w900)),
+          if (poolDetail(d).isNotEmpty)
+            Text(poolDetail(d), style: const TextStyle(color: Colors.white70, fontSize: 12)),
         ],
         const SizedBox(height: 12),
         ClipRRect(
@@ -975,6 +985,11 @@ class _HomeState extends State<Home> {
             });
           return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
             banner(),
+            pinnedNotice(),
+            nextMatch(
+                docs,
+                widget.user.uid,
+                (id) => openPage(MatchPage(id, widget.user.uid, isHost))),
             if (buildNumber > 0 && buildNumber < latestBuild)
               bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
             Row(children: [
@@ -1007,16 +1022,20 @@ class _HomeState extends State<Home> {
               roundButton(Icons.history, tr('MY HISTORY'), violet,
                   () => openPage(HistoryPage(widget.user.uid))),
             ]),
+            bigButton('TOURNAMENTS', () => openPage(BracketsPage(isHost)), color: blue),
+            if (isHost)
+              TextButton(
+                  onPressed: () => editPin(context), child: const Text('Edit pinned message')),
             const SizedBox(height: 16),
             heading('${typeNames[mode]} matches', size: 18),
             Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 12),
               child: Text(
                   mode == 'survival'
-                      ? 'Stay alive. The top 3 win prizes.'
+                      ? 'Stay alive. The top 4 win prizes.'
                       : mode == 'perkill'
                           ? 'Every kill wins money.'
-                          : 'Squad matches with points and kills.',
+                          : 'Squad matches. The best teams win prizes.',
                   style: const TextStyle(color: Colors.white60)),
             ),
             if (isHost)
@@ -1111,19 +1130,22 @@ class _HomeState extends State<Home> {
     final warning = d['warning'] == true;
     return glowCard(
       edge: warning ? red : (public ? blue : green),
-      onLongPress: isHost && public
-          ? () async {
-              if (await confirm(context, 'Delete this announcement?') && mounted) {
-                await save(context, doc.reference.delete);
-              }
-            }
-          : null,
+      onLongPress: isHost && public ? () => changeNews(doc) : null,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         heading(warning ? 'Warning' : (public ? 'Announcement' : 'For you'), size: 14),
         const SizedBox(height: 6),
         Text(d['text']),
       ]),
     );
+  }
+
+  Future<void> changeNews(QueryDocumentSnapshot<Map<String, dynamic>> doc) async {
+    final v = await askFields(context, 'Edit (empty deletes it)', ['Message'],
+        lines: 4, initial: ['${doc.data()['text']}'], optional: {0});
+    if (v == null || !mounted) return;
+    await save(
+        context,
+        () => v[0].isEmpty ? doc.reference.delete() : doc.reference.update({'text': v[0]}));
   }
 
   Widget newsTab() {
@@ -1136,7 +1158,7 @@ class _HomeState extends State<Home> {
     all.sort((a, b) => time(b).compareTo(time(a)));
     return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 90), children: [
       if (all.isEmpty) const Text('No announcements yet.'),
-      if (isHost && news.isNotEmpty) const Text('Press and hold an announcement to delete it.'),
+      if (isHost && news.isNotEmpty) const Text('Press and hold an announcement to edit or delete it.'),
       for (final item in all) messageCard(item.$1, item.$2),
     ]);
   }
@@ -1290,7 +1312,11 @@ class _HomeState extends State<Home> {
             );
           },
         ),
+        paymentInfo(),
         if (isHost) ...[
+          bigButton('EARNINGS REPORT', () => openPage(const EarningsPage()), color: green),
+          bigButton('WEEKLY TOP 3 PRIZE', () => openPage(const WeeklyPrizePage())),
+          bigButton('PAYMENT NUMBERS AND BONUS', () => editPayment(context), color: blue),
           bigButton('CHANGE PAYMENT QR', uploadQr),
           bigButton(
               'PAYMENT REQUESTS',
@@ -1404,7 +1430,8 @@ class RequestsPage extends StatelessWidget {
         () => db.runTransaction((tx) async {
               final fresh = await tx.get(request);
               if (fresh.data()?['status'] != 'pending') return;
-              tx.update(request, {'status': status, 'image': ''});
+              tx.update(request,
+                  {'status': status, 'image': '', 'doneAt': FieldValue.serverTimestamp()});
               if (wallet.isNotEmpty) tx.update(userRef, wallet);
               tx.set(userRef.collection('inbox').doc(),
                   message(text, warning: status == 'rejected'));
@@ -1430,8 +1457,28 @@ class RequestsPage extends StatelessWidget {
       say(context, 'Enter a whole number.');
       return;
     }
-    await finish(context, doc.reference, d['uid'], 'approved',
-        {'points': FieldValue.increment(add)}, '$add points added to your account.');
+    var bonusPoints = 0;
+    try {
+      final pay = (await contentRef('pay').get()).data();
+      final min = (pay?['bonusMin'] ?? 0) as int;
+      if (min > 0 && (d['amount'] as int) >= min) {
+        bonusPoints = (pay?['bonusPoints'] ?? 0) as int;
+      }
+    } on FirebaseException {
+      bonusPoints = 0;
+    }
+    if (!context.mounted) return;
+    await finish(
+        context,
+        doc.reference,
+        d['uid'],
+        'approved',
+        {
+          'points': FieldValue.increment(add),
+          if (bonusPoints > 0) 'bonus': FieldValue.increment(bonusPoints),
+        },
+        '$add points added to your account.'
+        '${bonusPoints > 0 ? ' Bonus: $bonusPoints free points.' : ''}');
   }
 
   Future<void> reject(
@@ -1587,51 +1634,6 @@ class _MatchPageState extends State<MatchPage> {
   late final roomRef = ref.collection('private').doc('room');
   late final stream = ref.snapshots(includeMetadataChanges: true);
 
-  Future<void> book(Map teams, int fee, int size, bool scrim) async {
-    final entered = await askFields(
-        context,
-        fee == 0 ? 'Book a slot' : 'Book for $fee points',
-        size == 1
-            ? ['Your IGN']
-            : ['Team name', for (var i = 1; i <= size; i++) 'Player $i IGN']);
-    if (entered == null || !mounted) return;
-    // A solo player's team name is their own game name.
-    final v = size == 1 ? [entered[0], entered[0]] : entered;
-    if (teams.values.any((t) => (t['name'] as String).toLowerCase() == v[0].toLowerCase())) {
-      say(context, 'That team name is taken.');
-      return;
-    }
-    if (v.sublist(1).toSet().length != size) {
-      say(context, 'Each player needs a different IGN.');
-      return;
-    }
-    final userRef = usersRef.doc(widget.uid);
-    await save(context, () async {
-      final wallet = (await userRef.get()).data();
-      // Free points are used first, when they cover the whole fee.
-      // Rooms with cash prizes cannot be booked with free points.
-      final free = scrim && fee > 0 && ((wallet?['bonus'] ?? 0) as int) >= fee;
-      final balance = ((wallet?[free ? 'bonus' : 'points'] ?? 0) as int);
-      if (balance < fee) {
-        if (mounted) say(context, 'Not enough points. Add points in My account.');
-        return;
-      }
-      final batch = db.batch();
-      batch.update(ref, {
-        'teams.${widget.uid}': {
-          'name': v[0],
-          'igns': v.sublist(1),
-          if (free) 'paid': 'bonus',
-        },
-      });
-      if (fee > 0) {
-        batch.update(userRef,
-            {(free ? 'bonus' : 'points'): FieldValue.increment(-fee), 'lastMatch': widget.id});
-      }
-      await batch.commit();
-    });
-  }
-
   Future<void> setRoom(Map teams, String title) async {
     final v = await askFields(context, 'Room details', ['Room ID', 'Password']);
     if (v == null || !mounted) return;
@@ -1643,22 +1645,6 @@ class _MatchPageState extends State<MatchPage> {
           message('Room ID and password are ready for $title. Open the match.'));
     }
     await save(context, batch.commit);
-  }
-
-  Future<void> setResult(String teamId, String name) async {
-    final v = await askFields(context, name, ['Kills', 'Points'], numbers: true);
-    if (v == null || !mounted) return;
-    final kills = int.tryParse(v[0]);
-    final points = int.tryParse(v[1]);
-    if (kills == null || kills < 0 || points == null || points < 0) {
-      say(context, 'Enter whole numbers, 0 or more.');
-      return;
-    }
-    await save(
-        context,
-        () => ref.update({
-              'results.$teamId': {'kills': kills, 'points': points},
-            }));
   }
 
   /// Deleting a match with no results gives the booking points back.
@@ -1775,11 +1761,20 @@ class _MatchPageState extends State<MatchPage> {
               const SizedBox(height: 12),
               Text('${d['time']}  |  ${d['map']}  |  ${fee == 0 ? 'Free' : '$fee points'}',
                   style: const TextStyle(color: Colors.white60)),
-              if (prizeText(d).isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text('${teamNames[teamSizeOf(d)]}  |  ${prizeText(d)}',
-                    style: const TextStyle(color: gold, fontWeight: FontWeight.bold)),
+              if (d['startAt'] != null) ...[
+                const SizedBox(height: 8),
+                Countdown(startOf(d)!, size: 28),
               ],
+              if (poolTitle(d).isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(poolTitle(d),
+                    style: const TextStyle(
+                        color: gold, fontSize: 26, fontWeight: FontWeight.w900)),
+                if (poolDetail(d).isNotEmpty)
+                  Text(poolDetail(d), style: const TextStyle(color: Colors.white70)),
+              ],
+              const SizedBox(height: 4),
+              Text('${teamNames[teamSizeOf(d)]}', style: const TextStyle(color: Colors.white60)),
               const SizedBox(height: 14),
               if (note.isNotEmpty)
                 glowCard(
@@ -1793,28 +1788,43 @@ class _MatchPageState extends State<MatchPage> {
                 Wrap(children: [
                   TextButton(onPressed: () => editNote(note), child: const Text('Edit note')),
                   TextButton(onPressed: changeBanner, child: const Text('Change banner')),
+                  TextButton(
+                      onPressed: () => messageRoom(context, teams, title),
+                      child: const Text('Message players')),
                 ]),
               roomCard(canSee, teams, title),
               bigButton(tr(booked ? 'SLOT BOOKED' : full ? 'MATCH FULL' : 'BOOK SLOT'),
                   booked || full
                       ? null
-                      : () => book(teams, fee, teamSizeOf(d), typeOf(d) == 'scrim'),
+                      : () => bookRoom(context, ref, d, widget.uid),
                   color: green),
+              if (canCancel(d, widget.uid))
+                TextButton(
+                    style: TextButton.styleFrom(foregroundColor: red),
+                    onPressed: () => cancelBooking(context, ref, d, widget.uid),
+                    child: const Text('Cancel my booking')),
+              if (full && !booked)
+                ((d['waiting'] ?? {}) as Map).containsKey(widget.uid)
+                    ? TextButton(
+                        onPressed: () => setWaiting(context, ref, widget.uid, false),
+                        child: const Text('You are on the waiting list. Tap to leave.'))
+                    : bigButton(
+                        'JOIN WAITING LIST',
+                        () => setWaiting(context, ref, widget.uid, true),
+                        color: blue),
               const SizedBox(height: 12),
               heading('Leaderboard'),
               const SizedBox(height: 4),
               Text(
                   widget.isHost
-                      ? typeOf(d) == 'scrim'
-                          ? 'Tap a team to set kills and points.'
-                          : 'Tap a team to enter its result. Then pay the prizes.'
+                      ? 'Tap a team to enter its result. Then pay the prizes.'
                       : 'Results are added by the host.',
                   style: const TextStyle(color: Colors.white60)),
               const SizedBox(height: 12),
               if (ids.isEmpty) const Text('No teams yet.'),
               for (var i = 0; i < ids.length; i++)
                 teamCard(i, ids[i], teams[ids[i]] as Map, results[ids[i]] as Map?, d),
-              if (widget.isHost && typeOf(d) != 'scrim' && results.isNotEmpty)
+              if (widget.isHost && cashOf(d) && results.isNotEmpty)
                 bigButton(d['paid'] == true ? 'PRIZES PAID' : 'PAY PRIZES',
                     d['paid'] == true ? null : () => payPrizes(context, ref, d),
                     color: green),
@@ -1824,14 +1834,12 @@ class _MatchPageState extends State<MatchPage> {
       );
 
   Widget teamCard(int i, String id, Map team, Map? result, Map<String, dynamic> d) {
-    final scrim = typeOf(d) == 'scrim';
+    final perKill = typeOf(d) == 'perkill';
     final winner = i == 0 && result != null;
     return glowCard(
       edge: winner ? gold : Colors.white12,
       onTap: widget.isHost
-          ? () => scrim
-              ? setResult(id, team['name'])
-              : setPrizeResult(context, ref, d, id, team['name'])
+          ? () => enterResult(context, ref, d, id, team['name'])
           : null,
       child: Row(children: [
         CircleAvatar(
@@ -1850,11 +1858,9 @@ class _MatchPageState extends State<MatchPage> {
         const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Text(
-              scrim ? '${result?['points'] ?? '-'} PTS' : 'Rs ${result?['points'] ?? '-'}',
+              perKill ? 'Rs ${result?['points'] ?? '-'}' : '${result?['points'] ?? '-'} PTS',
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: orange)),
-          Text(
-              '${result?['position'] != null ? '#${result!['position']}  |  ' : ''}${result?['kills'] ?? 0} kills',
-              style: const TextStyle(color: Colors.white60)),
+          Text('${result?['kills'] ?? 0} kills', style: const TextStyle(color: Colors.white60)),
         ]),
       ]),
     );
