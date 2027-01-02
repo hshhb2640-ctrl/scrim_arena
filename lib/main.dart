@@ -174,16 +174,21 @@ Widget bigButton(String text, VoidCallback? onPressed, {Color color = orange}) {
 }
 
 /// One colourful square button on the home screen.
-Widget quickTile(IconData icon, String label, Color color, VoidCallback onTap) => Expanded(
+Widget modeCard(IconData icon, String label, String info, Color color, bool selected,
+        VoidCallback onTap) =>
+    Expanded(
       child: Container(
-        height: 96,
-        margin: const EdgeInsets.all(5),
+        height: 112,
+        margin: const EdgeInsets.symmetric(horizontal: 4),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: selected ? gold : Colors.white12, width: 2),
           gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [color, Color.lerp(color, Colors.black, 0.55)!]),
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: selected
+                  ? [color, Color.lerp(color, Colors.black, 0.6)!]
+                  : const [Color(0xFF1C2036), Color(0xFF11131F)]),
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -191,19 +196,38 @@ Widget quickTile(IconData icon, String label, Color color, VoidCallback onTap) =
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Icon(icon, size: 32, color: Colors.white),
-                const SizedBox(height: 6),
-                Text(label,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    style: const TextStyle(
-                        color: Colors.white, fontSize: 12, fontWeight: FontWeight.w800)),
-              ]),
-            ),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 32, color: selected ? Colors.white : color),
+              const SizedBox(height: 6),
+              Text(label,
+                  maxLines: 1,
+                  style: const TextStyle(
+                      color: Colors.white, fontSize: 13, fontWeight: FontWeight.w900)),
+              Text(info, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            ]),
           ),
+        ),
+      ),
+    );
+
+/// A small round button with a name under it.
+Widget roundButton(IconData icon, String label, Color color, VoidCallback onTap) => Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+          child: Column(children: [
+            CircleAvatar(
+                radius: 26,
+                backgroundColor: Color.lerp(color, Colors.black, 0.65),
+                child: Icon(icon, color: color, size: 28)),
+            const SizedBox(height: 6),
+            Text(label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+          ]),
         ),
       ),
     );
@@ -365,8 +389,19 @@ class _LoginPageState extends State<LoginPage> {
   final email = TextEditingController();
   final password = TextEditingController();
   bool busy = false;
+  bool hidden = true;
+
+  InputDecoration box(String label, IconData icon, {Widget? end}) => InputDecoration(
+      labelText: label,
+      prefixIcon: Icon(icon, color: orange),
+      suffixIcon: end,
+      filled: true,
+      fillColor: panel,
+      border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none));
 
   Future<void> go({required bool create}) async {
+    FocusScope.of(context).unfocus();
     setState(() => busy = true);
     try {
       final auth = FirebaseAuth.instance;
@@ -404,17 +439,35 @@ class _LoginPageState extends State<LoginPage> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(children: [
-              const Icon(Icons.local_fire_department, size: 80, color: orange),
-              heading('Nepal Scrim Arena', size: 26),
-              const SizedBox(height: 24),
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [Color(0xFFFF5A1F), Color(0xFFB0135A)]),
+                  boxShadow: [BoxShadow(color: Color(0x66FF5A1F), blurRadius: 30)],
+                ),
+                child: const Icon(Icons.local_fire_department, size: 56, color: Colors.white),
+              ),
+              const SizedBox(height: 20),
+              heading('Nepal Scrim Arena', size: 24),
+              const SizedBox(height: 6),
+              const Text('Drop in. Take the win.', style: TextStyle(color: Colors.white60)),
+              const SizedBox(height: 28),
               TextField(
                   controller: email,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(labelText: 'Email')),
+                  decoration: box('Email', Icons.email)),
+              const SizedBox(height: 12),
               TextField(
                   controller: password,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Password (6 or more)')),
+                  obscureText: hidden,
+                  decoration: box('Password (6 or more)', Icons.lock,
+                      end: IconButton(
+                          icon: Icon(hidden ? Icons.visibility : Icons.visibility_off),
+                          onPressed: () => setState(() => hidden = !hidden)))),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
@@ -424,7 +477,17 @@ class _LoginPageState extends State<LoginPage> {
                 ),
               ),
               const SizedBox(height: 8),
-              bigButton('LOG IN', busy ? null : () => go(create: false)),
+              if (busy)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Column(children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 10),
+                    Text('Please wait...'),
+                  ]),
+                )
+              else
+                bigButton('LOG IN', () => go(create: false)),
               TextButton(
                 onPressed: busy ? null : () => go(create: true),
                 child: const Text('Create new account'),
@@ -451,6 +514,7 @@ class _HomeState extends State<Home> {
   Set<String> blocked = {};
   bool greeted = false;
   bool showPast = false;
+  String mode = 'scrim';
   int minBuild = 0;
   int latestBuild = 0;
   String search = '';
@@ -894,7 +958,12 @@ class _HomeState extends State<Home> {
           final cutoff = DateTime.now().subtract(const Duration(hours: 3));
           DateTime? start(QueryDocumentSnapshot<Map<String, dynamic>> doc) =>
               (doc.data()['startAt'] as Timestamp?)?.toDate();
+          int open(String type) => docs.where((doc) {
+                final time = start(doc);
+                return typeOf(doc.data()) == type && (time == null || !time.isBefore(cutoff));
+              }).length;
           final shown = docs.where((doc) {
+            if (typeOf(doc.data()) != mode) return false;
             final time = start(doc);
             final past = time != null && time.isBefore(cutoff);
             return past == showPast;
@@ -909,19 +978,47 @@ class _HomeState extends State<Home> {
             if (buildNumber > 0 && buildNumber < latestBuild)
               bigButton('UPDATE AVAILABLE', () => openLink(downloadUrl, downloadUrl), color: blue),
             Row(children: [
-              quickTile(Icons.sports_mma, 'CS / LONE WOLF\n${tr('CHALLENGES')}', const Color(0xFF16A34A),
-                  () => openPage(ChallengesPage(widget.user.uid, isHost))),
-              quickTile(Icons.leaderboard, tr('TOP PLAYERS'), const Color(0xFF2563EB),
-                  () => openPage(const LeaderboardPage())),
+              modeCard(Icons.groups, 'SCRIM', '${open('scrim')} open', orange, mode == 'scrim',
+                  () => setState(() => mode = 'scrim')),
+              modeCard(Icons.shield, 'SURVIVAL', '${open('survival')} open', green,
+                  mode == 'survival', () => setState(() => mode = 'survival')),
+              modeCard(Icons.gps_fixed, 'PER KILL', '${open('perkill')} open', red,
+                  mode == 'perkill', () => setState(() => mode = 'perkill')),
             ]),
-            Row(children: [
-              quickTile(Icons.card_giftcard, tr('FREE POINTS AND REFERRAL'),
-                  const Color(0xFFEA580C), () => openPage(RewardsPage(widget.user.uid))),
-              quickTile(Icons.history, tr('MY HISTORY'), violet,
+            const SizedBox(height: 14),
+            glowCard(
+              edge: violet,
+              onTap: () => openPage(ChallengesPage(widget.user.uid, isHost)),
+              child: Row(children: [
+                const Icon(Icons.sports_mma, size: 32, color: violet),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text('CS / LONE WOLF ${tr('CHALLENGES')}',
+                      style: const TextStyle(fontWeight: FontWeight.w900)),
+                ),
+                const Icon(Icons.chevron_right),
+              ]),
+            ),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              roundButton(Icons.leaderboard, tr('TOP PLAYERS'), blue,
+                  () => openPage(const LeaderboardPage())),
+              roundButton(Icons.card_giftcard, tr('FREE POINTS AND REFERRAL'), orange,
+                  () => openPage(RewardsPage(widget.user.uid))),
+              roundButton(Icons.history, tr('MY HISTORY'), violet,
                   () => openPage(HistoryPage(widget.user.uid))),
             ]),
-            const SizedBox(height: 12),
-            schedule(docs),
+            const SizedBox(height: 16),
+            heading('${typeNames[mode]} matches', size: 18),
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 12),
+              child: Text(
+                  mode == 'survival'
+                      ? 'Stay alive. The top 3 win prizes.'
+                      : mode == 'perkill'
+                          ? 'Every kill wins money.'
+                          : 'Squad matches with points and kills.',
+                  style: const TextStyle(color: Colors.white60)),
+            ),
             if (isHost)
               Wrap(children: [
                 TextButton(
@@ -931,8 +1028,13 @@ class _HomeState extends State<Home> {
                     onPressed: () => setState(() => showPast = !showPast),
                     child: Text(showPast ? 'Show upcoming matches' : 'Show old matches')),
               ]),
-            if (shown.isEmpty) const Text('No matches yet.'),
+            if (shown.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Text('No ${typeNames[mode]} matches yet.'),
+              ),
             for (final doc in shown) matchCard(doc),
+            schedule(docs),
           ]);
         },
       );
