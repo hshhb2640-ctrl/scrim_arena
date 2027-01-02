@@ -1,7 +1,7 @@
 // Booking, countdown, next match, earnings, weekly prize, payment settings, brackets.
 import 'dart:async';
 
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart' hide sum;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
